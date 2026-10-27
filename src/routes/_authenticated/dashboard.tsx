@@ -62,6 +62,24 @@ type Medication = {
   taken: boolean;
 };
 
+function getNextMedicationDelay(time: string): number | null {
+  const match = time.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (!match) return null;
+
+  let hours = Number(match[1]);
+  const minutes = Number(match[2] ?? "0");
+  const meridiem = match[3]?.toUpperCase();
+  if (minutes > 59 || hours > 23 || (meridiem && hours > 12)) return null;
+  if (meridiem === "PM" && hours < 12) hours += 12;
+  if (meridiem === "AM" && hours === 12) hours = 0;
+
+  const now = new Date();
+  const next = new Date(now);
+  next.setHours(hours, minutes, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return next.getTime() - now.getTime();
+}
+
 function Dashboard() {
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -72,6 +90,53 @@ function Dashboard() {
   const [newMedDosage, setNewMedDosage] = useState("");
   const [newMedTime, setNewMedTime] = useState("");
   const [showAddMed, setShowAddMed] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("default");
+
+  useEffect(() => {
+    if (typeof Notification === "undefined") {
+      setNotificationPermission("unsupported");
+      return;
+    }
+    setNotificationPermission(Notification.permission);
+  }, []);
+
+  useEffect(() => {
+    if (medications.length === 0 || notificationPermission !== "granted") return;
+
+    const timers = medications
+      .filter((medication) => !medication.taken)
+      .map((medication) => {
+        const delay = getNextMedicationDelay(medication.time);
+        if (delay === null) return null;
+
+        return window.setTimeout(() => {
+          new Notification(`Medication reminder: ${medication.name}`, {
+            body: `${medication.dosage} — it is time to take your medication.`,
+            tag: `medication-${medication.id}`,
+          });
+          toast.info(`${medication.name}: ${medication.dosage}`);
+        }, delay);
+      })
+      .filter((timer): timer is number => timer !== null);
+
+    return () => timers.forEach(window.clearTimeout);
+  }, [medications, notificationPermission]);
+
+  const enableMedicationReminders = async () => {
+    if (typeof Notification === "undefined") {
+      toast.error("Browser notifications are not supported.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    setNotificationPermission(permission);
+    if (permission === "granted") {
+      toast.success("Medication reminders enabled");
+    } else {
+      toast.error("Notification permission was not granted.");
+    }
+  };
 
   const fetchMedications = async () => {
     try {
@@ -332,14 +397,22 @@ function Dashboard() {
                 <h3 className="font-semibold flex items-center gap-2">
                   <Pill className="h-4 w-4" /> {t("dashboard.medications")}
                 </h3>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8"
-                  onClick={() => setShowAddMed(!showAddMed)}
-                >
-                  <Plus className="h-4 w-4" />
-                </Button>
+                <div className="flex items-center gap-1">
+                  {notificationPermission !== "granted" && (
+                    <Button variant="outline" size="sm" onClick={enableMedicationReminders}>
+                      {t("dashboard.enable_reminders")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={() => setShowAddMed(!showAddMed)}
+                    aria-label={t("dashboard.add_medication")}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </Button>
+                </div>
               </div>
 
               {showAddMed && (
@@ -359,6 +432,7 @@ function Dashboard() {
                     />
                     <Input
                       placeholder={t("dashboard.time")}
+                      type="time"
                       value={newMedTime}
                       onChange={(e) => setNewMedTime(e.target.value)}
                       className="h-8 text-sm flex-1"

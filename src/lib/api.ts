@@ -11,7 +11,7 @@ export const API_BASE_URL: string =
 /**
  * Thin wrapper around `fetch` that:
  * - Prepends `API_BASE_URL`
- * - Auto-attaches the Bearer token when available
+ * - Auto-attaches the bearer token when available
  * - Sets JSON content-type for non-GET requests when body is provided
  *
  * Returns the raw `Response` so callers can check status, parse JSON, etc.

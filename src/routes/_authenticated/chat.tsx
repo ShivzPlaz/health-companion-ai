@@ -17,11 +17,11 @@ import {
   AlertTriangle,
   Phone,
   Trash2,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
@@ -131,9 +131,13 @@ function ChatPage() {
     }
   };
 
-  const startNewChat = async () => {
+  const startNewChat = async (): Promise<number | null> => {
     try {
       const token = getToken();
+      if (!token) {
+        navigate({ to: "/login" });
+        return null;
+      }
       const res = await fetch(`${API_BASE_URL}/api/chats`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
@@ -151,10 +155,12 @@ function ChatPage() {
           },
         ]);
         toast.success(t("chat.new_consultation"));
+        return data.id;
       }
     } catch (e) {
       toast.error(t("chat.create_error"));
     }
+    return null;
   };
 
   const loadChat = async (id: number) => {
@@ -254,11 +260,13 @@ function ChatPage() {
   };
 
   const send = async (text?: string) => {
+    if (isTyping) return;
     const value = (text ?? input).trim();
     if (!value && !attachedImage) return;
-    if (!currentChatId) {
-      toast.error(t("chat.no_chat"));
-      return;
+    let chatId = currentChatId;
+    if (!chatId) {
+      chatId = await startNewChat();
+      if (!chatId) return;
     }
 
     const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -297,7 +305,11 @@ function ChatPage() {
 
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE_URL}/api/chats/${currentChatId}/messages`, {
+      if (!token) {
+        navigate({ to: "/login" });
+        return;
+      }
+      const res = await fetch(`${API_BASE_URL}/api/chats/${chatId}/messages`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -416,7 +428,7 @@ function ChatPage() {
           )}
         </AnimatePresence>
 
-        <ScrollArea className="flex-1" ref={scrollRef as never}>
+        <ScrollArea className="min-h-0 flex-1" ref={scrollRef as never}>
           <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6 pb-32">
             {messages.map((m) => (
               <Bubble key={m.id} msg={m} />
@@ -425,7 +437,7 @@ function ChatPage() {
           </div>
         </ScrollArea>
 
-        <div className="absolute bottom-0 left-0 right-0 border-t border-border/60 glass">
+        <div className="shrink-0 border-t border-border/60 glass">
           <div className="mx-auto max-w-3xl px-4 py-3 sm:px-6">
             <div className="flex flex-wrap gap-2 pb-3">
               {["Headache", "Fever", "Cough", "Stomach pain"].map((q) => (
@@ -453,7 +465,13 @@ function ChatPage() {
                 </button>
               </div>
             )}
-            <Card className="flex items-end gap-2 border-border/60 p-2 shadow-card liquid-glass">
+            <form
+              className="flex items-end gap-2 border-border/60 p-2 shadow-card liquid-glass rounded-xl"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
               <input
                 type="file"
                 accept="image/*"
@@ -495,6 +513,7 @@ function ChatPage() {
               <Input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                disabled={isTyping}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -514,13 +533,24 @@ function ChatPage() {
                 <Mic className="h-5 w-5" />
               </Button>
               <Button
-                onClick={() => send()}
+                type="submit"
+                disabled={isTyping || (!input.trim() && !attachedImage)}
+                aria-label={isTyping ? t("chat.sending") : t("chat.send")}
                 size="icon"
                 className="liquid-glass text-foreground hover:opacity-95 border border-border/50"
               >
-                <Send className="h-4 w-4" />
+                {isTyping ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
               </Button>
-            </Card>
+            </form>
+            {isTyping && (
+              <p className="mt-1 text-center text-[11px] text-muted-foreground" role="status">
+                {t("chat.sending")}
+              </p>
+            )}
             <p className="mt-2 text-center text-[11px] text-muted-foreground">
               {t("chat.disclaimer")}
             </p>

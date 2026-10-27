@@ -26,6 +26,7 @@ export const Route = createFileRoute("/_authenticated/reports")({
 function ReportsPage() {
   const { t } = useTranslation();
   const [image, setImage] = useState<string | null>(null);
+  const [fileType, setFileType] = useState<"image" | "pdf" | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -33,9 +34,11 @@ function ReportsPage() {
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      const isPdf = file.type === "application/pdf";
       const reader = new FileReader();
       reader.onloadend = () => {
         setImage(reader.result as string);
+        setFileType(isPdf ? "pdf" : "image");
         setAnalysis(null);
       };
       reader.readAsDataURL(file);
@@ -85,7 +88,7 @@ function ReportsPage() {
             <div className="flex-1 border-2 border-dashed border-border rounded-xl flex flex-col items-center justify-center p-6 text-center relative overflow-hidden glass">
               <input
                 type="file"
-                accept="image/*"
+                accept="image/*,.pdf,application/pdf"
                 className="hidden"
                 ref={fileInputRef}
                 onChange={handleImageUpload}
@@ -93,11 +96,19 @@ function ReportsPage() {
 
               {image ? (
                 <>
-                  <img
-                    src={image}
-                    alt="Report preview"
-                    className="absolute inset-0 w-full h-full object-contain p-2"
-                  />
+                  {fileType === "pdf" ? (
+                    <iframe
+                      src={image}
+                      title="Lab report PDF preview"
+                      className="absolute inset-0 h-full w-full border-0"
+                    />
+                  ) : (
+                    <img
+                      src={image}
+                      alt="Report preview"
+                      className="absolute inset-0 w-full h-full object-contain p-2"
+                    />
+                  )}
                   <div className="absolute inset-0 bg-background/50 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity">
                     <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>
                       {t("reports.change_image")}

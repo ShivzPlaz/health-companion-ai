@@ -1,4 +1,6 @@
 import os
+import base64
+import io
 import uvicorn
 from fastapi import FastAPI, HTTPException, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +11,8 @@ from pydantic import BaseModel, ConfigDict
 from typing import List, Optional, Dict, Any
 import requests
 import json
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from datetime import datetime
 
 import models
@@ -17,6 +21,22 @@ import auth
 
 # Initialize DB tables
 models.Base.metadata.create_all(bind=database.engine)
+with database.engine.begin() as connection:
+    columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(medications)")}
+    if "image" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN image TEXT")
+    if "time_of_day" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN time_of_day TEXT DEFAULT 'morning'")
+    if "food_timing" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN food_timing TEXT DEFAULT 'after_food'")
+    if "duration_days" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN duration_days INTEGER DEFAULT 0")
+    if "start_date" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN start_date TEXT DEFAULT ''")
+    if "frequency" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN frequency INTEGER DEFAULT 1")
+    if "second_time" not in columns:
+        connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN second_time TEXT")
 
 app = FastAPI()
 
@@ -74,6 +94,7 @@ class AppointmentResponse(BaseModel):
     doctor: DoctorResponse
     date: str
     time: str
+    image: Optional[str] = None
     status: str
 
 class AppointmentCreate(BaseModel):
@@ -96,12 +117,25 @@ class MedicationResponse(BaseModel):
     name: str
     dosage: str
     time: str
+    time_of_day: str = "morning"
+    food_timing: str = "after_food"
+    duration_days: int = 0
+    start_date: str
+    frequency: int = 1
+    second_time: Optional[str] = None
     taken: bool
+    image: Optional[str] = None
 
 class MedicationCreate(BaseModel):
     name: str
     dosage: str
     time: str
+    time_of_day: str = "morning"
+    food_timing: str = "after_food"
+    duration_days: int = 0
+    frequency: int = 1
+    second_time: Optional[str] = None
+    image: Optional[str] = None
 
 class MedicationToggle(BaseModel):
     taken: bool
@@ -233,7 +267,7 @@ async def send_message(
         formatted_messages[-1]["images"] = clean_images
 
     ollama_payload = {
-        "model": "llama3.2-vision",
+        "model": "llama3.2",
         "messages": formatted_messages,
         "stream": False
     }
@@ -358,7 +392,7 @@ async def analyze_symptoms(req: SymptomAnalysisRequest, current_user: models.Use
     """
     
     ollama_payload = {
-        "model": "llama3.2-vision",
+        "model": "llama3.2",
         "messages": [{"role": "user", "content": prompt}],
         "stream": False
     }
@@ -390,28 +424,39 @@ async def analyze_symptoms(req: SymptomAnalysisRequest, current_user: models.Use
 @app.post("/api/reports/analyze")
 async def analyze_report(req: ReportAnalysisRequest, current_user: models.User = Depends(auth.get_current_user)):
     OLLAMA_URL_LOCAL = OLLAMA_URL
-    
     prompt = """
     You are a medical expert analyzing a lab report or medical document.
-    Extract the key findings from this image and explain them in simple terms that a patient can understand.
+    Extract the key findings and explain them in simple terms that a patient can understand.
     Highlight any abnormal values and what they might mean.
     Provide your response in markdown format, keeping it clear, concise, and structured.
     """
-    
-    clean_image = req.image.split(",")[1] if "," in req.image else req.image
-    
-    ollama_payload = {
-        "model": "llama3.2-vision",
-        "messages": [
-            {
-                "role": "user", 
-                "content": prompt,
-                "images": [clean_image]
-            }
-        ],
-        "stream": False
-    }
-    
+
+    if req.image.startswith("data:application/pdf;base64,"):
+        try:
+            pdf_data = base64.b64decode(req.image.split(",", 1)[1])
+            reader = PdfReader(io.BytesIO(pdf_data))
+            report_text = "\n\n".join(page.extract_text() or "" for page in reader.pages).strip()
+        except (ValueError, base64.binascii.Error, PdfReadError) as e:
+            raise HTTPException(status_code=400, detail="Invalid PDF file.") from e
+
+        if not report_text:
+            raise HTTPException(
+                status_code=400,
+                detail="This PDF has no selectable text. Upload an image or text-based PDF.",
+            )
+
+        ollama_payload = {
+            "model": "llama3.2",
+            "messages": [{"role": "user", "content": f"{prompt}\n\nReport text:\n{report_text}"}],
+            "stream": False,
+        }
+    else:
+        ollama_payload = {
+            "model": "llama3.2",
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+
     try:
         response = requests.post(OLLAMA_URL_LOCAL, json=ollama_payload, timeout=120)
         response.raise_for_status()
@@ -433,7 +478,14 @@ def add_medication(req: MedicationCreate, current_user: models.User = Depends(au
         name=req.name,
         dosage=req.dosage,
         time=req.time,
-        taken=False
+        time_of_day=req.time_of_day,
+        food_timing=req.food_timing,
+        duration_days=req.duration_days,
+        start_date=datetime.now().date().isoformat(),
+        frequency=req.frequency,
+        second_time=req.second_time,
+        taken=False,
+        image=req.image,
     )
     db.add(med)
     db.commit()
@@ -450,6 +502,19 @@ def toggle_medication(med_id: int, req: MedicationToggle, current_user: models.U
     db.commit()
     db.refresh(med)
     return med
+
+@app.delete("/api/medications/{med_id}")
+def delete_medication(med_id: int, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(database.get_db)):
+    med = db.query(models.Medication).filter(
+        models.Medication.id == med_id,
+        models.Medication.patient_id == current_user.id,
+    ).first()
+    if not med:
+        raise HTTPException(status_code=404, detail="Medication not found")
+
+    db.delete(med)
+    db.commit()
+    return {"message": "Medication deleted"}
 
 @app.get("/api/export")
 def export_health_data(current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(database.get_db)):

@@ -65,5 +65,11 @@ class Medication(Base):
     name = Column(String)
     dosage = Column(String)
     time = Column(String)
+    time_of_day = Column(String, default="morning")
+    food_timing = Column(String, default="after_food")
+    duration_days = Column(Integer, default=0)
+    start_date = Column(String, default="")
+    frequency = Column(Integer, default=1)
+    second_time = Column(String, nullable=True)
     taken = Column(Boolean, default=False)
-
+    image = Column(Text, nullable=True)
