@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
 import { Route as AmbulanceTrackingRouteImport } from './routes/ambulance-tracking'
 import { Route as EmergencyRouteImport } from './routes/emergency'
+import { Route as GpsTrackerRouteImport } from './routes/gps-tracker'
 import { Route as HospitalHelplineRouteImport } from './routes/hospital-helpline'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AuthenticatedAppointmentsRouteImport } from './routes/_authenticated/appointments'
@@ -40,6 +41,11 @@ const AmbulanceTrackingRoute = AmbulanceTrackingRouteImport.update({
 const EmergencyRoute = EmergencyRouteImport.update({
   id: '/emergency',
   path: '/emergency',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GpsTrackerRoute = GpsTrackerRouteImport.update({
+  id: '/gps-tracker',
+  path: '/gps-tracker',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HospitalHelplineRoute = HospitalHelplineRouteImport.update({
@@ -93,6 +99,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/ambulance-tracking': typeof AmbulanceTrackingRoute
   '/emergency': typeof EmergencyRoute
+  '/gps-tracker': typeof GpsTrackerRoute
   '/hospital-helpline': typeof HospitalHelplineRoute
   '/login': typeof LoginRoute
   '/appointments': typeof AuthenticatedAppointmentsRoute
@@ -107,6 +114,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/ambulance-tracking': typeof AmbulanceTrackingRoute
   '/emergency': typeof EmergencyRoute
+  '/gps-tracker': typeof GpsTrackerRoute
   '/hospital-helpline': typeof HospitalHelplineRoute
   '/login': typeof LoginRoute
   '/appointments': typeof AuthenticatedAppointmentsRoute
@@ -123,6 +131,7 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/ambulance-tracking': typeof AmbulanceTrackingRoute
   '/emergency': typeof EmergencyRoute
+  '/gps-tracker': typeof GpsTrackerRoute
   '/hospital-helpline': typeof HospitalHelplineRoute
   '/login': typeof LoginRoute
   '/_authenticated/appointments': typeof AuthenticatedAppointmentsRoute
@@ -139,6 +148,7 @@ export interface FileRouteTypes {
     | '/'
     | '/ambulance-tracking'
     | '/emergency'
+    | '/gps-tracker'
     | '/hospital-helpline'
     | '/login'
     | '/appointments'
@@ -153,6 +163,7 @@ export interface FileRouteTypes {
     | '/'
     | '/ambulance-tracking'
     | '/emergency'
+    | '/gps-tracker'
     | '/hospital-helpline'
     | '/login'
     | '/appointments'
@@ -168,6 +179,7 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/ambulance-tracking'
     | '/emergency'
+    | '/gps-tracker'
     | '/hospital-helpline'
     | '/login'
     | '/_authenticated/appointments'
@@ -184,6 +196,7 @@ export interface RootRouteChildren {
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   AmbulanceTrackingRoute: typeof AmbulanceTrackingRoute
   EmergencyRoute: typeof EmergencyRoute
+  GpsTrackerRoute: typeof GpsTrackerRoute
   HospitalHelplineRoute: typeof HospitalHelplineRoute
   LoginRoute: typeof LoginRoute
 }
@@ -216,6 +229,13 @@ declare module '@tanstack/react-router' {
       path: '/emergency'
       fullPath: '/emergency'
       preLoaderRoute: typeof EmergencyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gps-tracker': {
+      id: '/gps-tracker'
+      path: '/gps-tracker'
+      fullPath: '/gps-tracker'
+      preLoaderRoute: typeof GpsTrackerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/hospital-helpline': {
@@ -313,6 +333,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   AmbulanceTrackingRoute: AmbulanceTrackingRoute,
   EmergencyRoute: EmergencyRoute,
+  GpsTrackerRoute: GpsTrackerRoute,
   HospitalHelplineRoute: HospitalHelplineRoute,
   LoginRoute: LoginRoute,
 }

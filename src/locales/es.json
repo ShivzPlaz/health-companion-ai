@@ -5,7 +5,8 @@
     "telemedicine": "Telemedicina",
     "symptom_analysis": "Análisis de Síntomas",
     "lab_reports": "Reportes de Laboratorio",
-    "dashboard": "Panel de Salud"
+    "dashboard": "Panel de Salud",
+    "gps_tracker": "Rastreador GPS SOS"
   },
   "dashboard": {
     "welcome_back": "Bienvenido de nuevo, {{name}}",

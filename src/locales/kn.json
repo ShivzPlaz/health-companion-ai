@@ -5,7 +5,8 @@
     "telemedicine": "ಟೆಲಿಮೆಡಿಸಿನ್",
     "symptom_analysis": "ರೋಗಲಕ್ಷಣ ವಿಶ್ಲೇಷಣೆ",
     "lab_reports": "ಲ್ಯಾಬ್ ವರದಿಗಳು",
-    "dashboard": "ಆರೋಗ್ಯ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್"
+    "dashboard": "ಆರೋಗ್ಯ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್",
+    "gps_tracker": "ಜಿಪಿಎಸ್ ಎಸ್‌ಒಎಸ್ ಟ್ರ್ಯಾಕರ್"
   },
   "dashboard": {
     "welcome_back": "ಮತ್ತೆ ಸ್ವಾಗತ, {{name}}",

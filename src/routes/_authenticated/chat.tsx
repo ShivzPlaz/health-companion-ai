@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 import { getToken } from "@/lib/auth";
-import { API_BASE_URL } from "@/lib/api";
+import { API_BASE_URL, apiFetch } from "@/lib/api";
 import { useTranslation } from "react-i18next";
 
 type ChatMessageResponse = {
@@ -87,7 +87,14 @@ type Chat = { id: number; title: string };
 
 function ChatPage() {
   const navigate = useNavigate();
-  const [messages, setMessages] = useState<Msg[]>([]);
+  const [messages, setMessages] = useState<Msg[]>([
+    {
+      id: "init",
+      role: "ai",
+      text: "Hi! I'm NexCure. Tell me what's going on — your symptoms, when they started, and how severe they feel.",
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    },
+  ]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [currentChatId, setCurrentChatId] = useState<number | null>(null);
   const [input, setInput] = useState("");
@@ -124,10 +131,13 @@ function ChatPage() {
           startNewChat();
         }
       } else if (res.status === 401) {
+        toast.error("Session expired. Please log in again.");
         navigate({ to: "/login" });
+      } else {
+        toast.error(`Backend returned status ${res.status}`);
       }
     } catch (e) {
-      toast.error(t("chat.load_error"));
+      toast.error("Cannot connect to backend at " + API_BASE_URL + ". Make sure FastAPI is running.");
     }
   };
 
@@ -156,9 +166,15 @@ function ChatPage() {
         ]);
         toast.success(t("chat.new_consultation"));
         return data.id;
+      } else if (res.status === 401) {
+        toast.error("Session expired. Please log in again.");
+        navigate({ to: "/login" });
+        return null;
+      } else {
+        toast.error(`Could not create chat (${res.status}). Check backend.`);
       }
     } catch (e) {
-      toast.error(t("chat.create_error"));
+      toast.error("Cannot connect to backend at " + API_BASE_URL + ". Is FastAPI running?");
     }
     return null;
   };
@@ -173,7 +189,7 @@ function ChatPage() {
       });
       if (res.ok) {
         const data = (await res.json()) as ChatMessageResponse[];
-        const loadedMsgs: Msg[] = data.map((m: any) => ({
+        const loadedMsgs: Msg[] = data.map((m) => ({
           id: m.id.toString(),
           role: m.role === "assistant" ? "ai" : "user",
           text: m.content,
@@ -263,10 +279,17 @@ function ChatPage() {
     if (isTyping) return;
     const value = (text ?? input).trim();
     if (!value && !attachedImage) return;
+    if (!getToken()) {
+      navigate({ to: "/login" });
+      return;
+    }
     let chatId = currentChatId;
     if (!chatId) {
       chatId = await startNewChat();
-      if (!chatId) return;
+      if (!chatId) {
+        toast.error("Backend unreachable. Please verify FastAPI backend is running on http://localhost:8000");
+        return;
+      }
     }
 
     const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -309,7 +332,7 @@ function ChatPage() {
         navigate({ to: "/login" });
         return;
       }
-      const res = await fetch(`${API_BASE_URL}/api/chats/${chatId}/messages`, {
+      const res = await apiFetch(`/api/chats/${chatId}/messages`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -344,6 +367,8 @@ function ChatPage() {
     } catch (err) {
       console.error(err);
       toast.error(t("chat.backend_error"));
+      setInput(value);
+      setAttachedImage(imgToSend);
       setMessages((m) => [
         ...m,
         {
@@ -482,7 +507,7 @@ function ChatPage() {
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="Attach file">
+                  <Button type="button" variant="ghost" size="icon" aria-label="Attach file">
                     <Paperclip className="h-5 w-5" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -524,6 +549,7 @@ function ChatPage() {
                 className="border-0 bg-transparent shadow-none focus-visible:ring-0"
               />
               <Button
+                type="button"
                 variant="ghost"
                 size="icon"
                 aria-label="Voice"

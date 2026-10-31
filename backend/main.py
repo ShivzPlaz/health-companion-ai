@@ -2,7 +2,9 @@ import os
 import base64
 import io
 import uvicorn
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
@@ -18,6 +20,7 @@ from datetime import datetime
 import models
 import database
 import auth
+import gps_serial
 
 # Initialize DB tables
 models.Base.metadata.create_all(bind=database.engine)
@@ -43,7 +46,7 @@ app = FastAPI()
 # Allow frontend to access the backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -286,10 +289,30 @@ async def send_message(
         return {"reply": ai_reply}
         
     except requests.exceptions.ConnectionError:
-        raise HTTPException(status_code=503, detail="Could not connect to Ollama. Make sure it is running locally.")
+        print("Warning: Could not connect to Ollama. Using fallback response.")
+        ai_reply = (
+            "⚠️ **Local AI service (Ollama) is currently offline.**\n\n"
+            f"**Recorded query:** \"{req.content}\"\n\n"
+            "**General Advice:**\n"
+            "- For fever: ensure adequate hydration, rest, and consider temperature checks.\n"
+            "- If you experience severe chest pain, shortness of breath, or emergency symptoms, seek immediate emergency care.\n\n"
+            "*(Tip: Run `ollama run llama3.2` in your terminal to enable full AI responses.)*"
+        )
+        ai_msg = models.Message(chat_id=chat_id, role="assistant", content=ai_reply)
+        db.add(ai_msg)
+        db.commit()
+        return {"reply": ai_reply}
     except Exception as e:
-        print(f"Unexpected error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"Ollama error: {e}. Using fallback response.")
+        ai_reply = (
+            f"⚠️ **AI Service Notice:** The local model encountered an issue ({type(e).__name__}).\n\n"
+            f"**Your message:** \"{req.content}\"\n\n"
+            "Please verify that Ollama is running (`ollama serve`) and the `llama3.2` model is installed (`ollama pull llama3.2`)."
+        )
+        ai_msg = models.Message(chat_id=chat_id, role="assistant", content=ai_reply)
+        db.add(ai_msg)
+        db.commit()
+        return {"reply": ai_reply}
 
 @app.get("/api/doctors", response_model=List[DoctorResponse])
 def get_doctors(db: Session = Depends(database.get_db)):
@@ -552,6 +575,104 @@ def export_health_data(current_user: models.User = Depends(auth.get_current_user
 @app.get("/")
 def root():
     return {"status": "ok", "message": "MediMind AI Backend is running."}
+
+
+# ==========================================
+# GPS SOS Emergency Tracking Endpoints
+# ==========================================
+
+@app.on_event("startup")
+async def startup_gps():
+    try:
+        loop = asyncio.get_running_loop()
+        gps_serial.gps_manager.set_event_loop(loop)
+    except Exception:
+        pass
+    gps_serial.gps_manager.start()
+
+
+@app.on_event("shutdown")
+def shutdown_gps():
+    gps_serial.gps_manager.stop()
+
+
+@app.get("/api/health")
+def get_health():
+    """Backend health check endpoint with GPS manager status."""
+    return {
+        "status": "healthy",
+        "service": "GPS SOS Emergency Tracking Backend",
+        "timestamp": datetime.now().isoformat(),
+        "gps_serial": {
+            "connected": gps_serial.gps_manager.connected,
+            "port": gps_serial.gps_manager.active_port,
+            "gps_fix": gps_serial.gps_manager.gps_fix,
+        }
+    }
+
+
+@app.get("/api/status")
+@app.get("/api/gps/status")
+def get_gps_status():
+    """Returns whether Arduino is connected, fix status, data age, and errors."""
+    return gps_serial.gps_manager.get_status()
+
+
+@app.get("/api/gps")
+def get_gps_data():
+    """
+    Returns latest valid latitude & longitude, satellites, fix status, and SOS status.
+    Returns null coordinates when no valid fix is available.
+    """
+    return gps_serial.gps_manager.get_latest_data()
+
+
+@app.get("/api/stream")
+async def stream_gps_events():
+    """Server-Sent Events (SSE) stream for real-time GPS and SOS updates."""
+    async def event_generator():
+        last_sent = None
+        while True:
+            current = gps_serial.gps_manager.get_latest_data()
+            if current != last_sent:
+                last_sent = current
+                yield f"data: {json.dumps(current)}\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
+
+
+@app.websocket("/ws/gps")
+async def websocket_gps_endpoint(websocket: WebSocket):
+    """WebSocket stream for real-time live GPS & SOS tracking."""
+    await websocket.accept()
+    gps_serial.gps_manager.register_ws(websocket)
+    # Immediately push current state
+    try:
+        current_data = gps_serial.gps_manager.get_latest_data()
+        await websocket.send_text(json.dumps({"type": "gps_update", "data": current_data}))
+        while True:
+            # Keep connection alive; client can send ping or commands
+            message = await websocket.receive_text()
+            if message == "ping":
+                await websocket.send_text(json.dumps({"type": "pong"}))
+            elif message == "get":
+                data = gps_serial.gps_manager.get_latest_data()
+                await websocket.send_text(json.dumps({"type": "gps_update", "data": data}))
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        gps_serial.gps_manager.unregister_ws(websocket)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,14 @@ dist-ssr
 .env
 backend/.env
 
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+backend/.venv/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

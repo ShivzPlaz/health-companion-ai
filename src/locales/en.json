@@ -5,7 +5,8 @@
     "telemedicine": "Telemedicine",
     "symptom_analysis": "Symptom Analysis",
     "lab_reports": "Lab Reports",
-    "dashboard": "Health Dashboard"
+    "dashboard": "Health Dashboard",
+    "gps_tracker": "GPS SOS Tracker"
   },
   "dashboard": {
     "welcome_back": "Welcome back, {{name}}",
@@ -23,6 +24,7 @@
     "last_7_months": "Last 7 months",
     "medications": "Medications",
     "medicine_name": "Medicine name",
+    "medicine_search": "Search or select medicine",
     "medicine_search": "Search or select medicine",
     "dosage": "Dosage",
     "time": "Time (e.g. 8AM)",
@@ -96,6 +98,7 @@
     "medicine_added": "Medicine reminder added.",
     "medicine_optional": "Optional: add a prescribed medicine and dose time for an alarm.",
     "medicine_name": "Medicine name",
+    "medicine_search": "Search or select medicine",
     "medicine_dosage": "Dosage (e.g. 500 mg)",
     "medicine_time": "Medicine time",
     "medicine_time_of_day": "Time of day",

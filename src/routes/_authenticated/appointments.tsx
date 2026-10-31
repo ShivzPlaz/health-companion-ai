@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Calendar, Clock, MapPin, Star, UserRound, Plus, Bell, Pill, X } from "lucide-react";
+import { Calendar, Clock, MapPin, Star, UserRound, Plus, Bell, Pill, X, Check, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -84,8 +84,10 @@ function AppointmentsPage() {
   const [medicineImage, setMedicineImage] = useState<string | null>(null);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [alarmMedication, setAlarmMedication] = useState<Medication | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const alarmSoundTimerRef = useRef<number | null>(null);
+  const lastAlarmedMinuteRef = useRef<Record<string, number>>({});
   const [bookingDoctorId, setBookingDoctorId] = useState<number | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
@@ -136,46 +138,88 @@ function AppointmentsPage() {
     return () => timers.forEach(window.clearTimeout);
   }, [appointments, notificationPermission, t]);
 
-  useEffect(() => {
-    const timers = medications
-      .filter((medication) => {
-        if (medication.taken || medication.duration_days <= 0 || !medication.start_date) {
-          return !medication.taken;
-        }
-        const start = new Date(`${medication.start_date}T00:00:00`);
-        const elapsedDays = Math.floor((Date.now() - start.getTime()) / 86400000);
-        return elapsedDays < medication.duration_days;
-      })
-      .flatMap((medication) => {
-        const doseTimes = [medication.time];
-        if (medication.frequency >= 2 && medication.second_time) {
-          doseTimes.push(medication.second_time);
-        }
-        return doseTimes.map((doseTime) => {
-          const [hours, minutes] = doseTime.split(":").map(Number);
-          if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return null;
-          const now = new Date();
-          const nextDose = new Date(now);
-          nextDose.setHours(hours, minutes, 0, 0);
-          if (nextDose <= now) nextDose.setDate(nextDose.getDate() + 1);
-          return window.setTimeout(() => {
-            setAlarmMedication(medication);
-            startAlarmSound();
-            if ("vibrate" in navigator) {
-              navigator.vibrate([350, 150, 350, 150, 350]);
-            }
-            if (notificationPermission === "granted") {
-              new Notification(t("appointments.medicine_reminder_title"), {
-                body: `${medication.dosage} — ${t(`appointments.${medication.food_timing}`)} — ${t("appointments.medicine_reminder_body")}`,
-                tag: `medication-${medication.id}`,
-              });
-            }
-          }, nextDose.getTime() - now.getTime());
-        });
-      })
-      .filter((timer): timer is number => timer !== null);
+  const getMedicationDoseTimes = (medication: Medication): string[] => {
+    const times: string[] = [];
+    if (medication.time) times.push(medication.time);
+    if (medication.frequency >= 2 && medication.second_time) {
+      times.push(medication.second_time);
+    }
+    // Also include 12h-to-24h converted time if time_of_day suggests PM (e.g. 09:31 with Night -> 21:31)
+    const [h, m] = (medication.time || "").split(":").map(Number);
+    if (Number.isInteger(h) && Number.isInteger(m)) {
+      if ((medication.time_of_day === "night" || medication.time_of_day === "evening") && h < 12) {
+        times.push(`${String(h + 12).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+      } else if (medication.time_of_day === "afternoon" && h < 12 && h >= 1) {
+        times.push(`${String(h + 12).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+      }
+    }
+    return [...new Set(times)];
+  };
 
-    return () => timers.forEach(window.clearTimeout);
+  const triggerMedicationAlarm = (medication: Medication) => {
+    setAlarmMedication(medication);
+    // Lazily ensure audio context is active
+    if (!audioContextRef.current) {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioContextRef.current = new AudioCtx();
+      } catch (e) {
+        console.warn("Could not create AudioContext:", e);
+      }
+    }
+    if (audioContextRef.current?.state === "suspended") {
+      audioContextRef.current.resume().catch(() => {});
+    }
+    startAlarmSound();
+    if ("vibrate" in navigator) {
+      try {
+        navigator.vibrate([350, 150, 350, 150, 350]);
+      } catch {}
+    }
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        new Notification(t("appointments.medicine_reminder_title"), {
+          body: `${medication.name}: ${medication.dosage} — ${t(`appointments.${medication.food_timing}`)}`,
+          tag: `medication-${medication.id}`,
+        });
+      } catch (e) {
+        console.warn("Notification error:", e);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const checkAlarms = () => {
+      const now = new Date();
+      const currentHours = now.getHours();
+      const currentMinutes = now.getMinutes();
+      const timeStr = `${String(currentHours).padStart(2, "0")}:${String(currentMinutes).padStart(2, "0")}`;
+
+      medications.forEach((medication) => {
+        if (medication.taken) return;
+        if (medication.duration_days > 0 && medication.start_date) {
+          const start = new Date(`${medication.start_date}T00:00:00`);
+          const elapsedDays = Math.floor((Date.now() - start.getTime()) / 86400000);
+          if (elapsedDays >= medication.duration_days) return;
+        }
+
+        const doseTimes = getMedicationDoseTimes(medication);
+        for (const doseTime of doseTimes) {
+          const [dh, dm] = doseTime.split(":").map(Number);
+          if (dh === currentHours && dm === currentMinutes) {
+            const key = `${medication.id}_${timeStr}`;
+            if (!lastAlarmedMinuteRef.current[key]) {
+              lastAlarmedMinuteRef.current[key] = Date.now();
+              triggerMedicationAlarm(medication);
+            }
+          }
+        }
+      });
+    };
+
+    checkAlarms();
+    const interval = window.setInterval(checkAlarms, 1000);
+    return () => window.clearInterval(interval);
   }, [medications, notificationPermission, t]);
 
   useEffect(() => {
@@ -185,11 +229,13 @@ function AppointmentsPage() {
   const enableAlarmSound = async () => {
     try {
       if (!audioContextRef.current) {
-        audioContextRef.current = new AudioContext();
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioContextRef.current = new AudioCtx();
       }
       if (audioContextRef.current.state === "suspended") {
         await audioContextRef.current.resume();
       }
+      setSoundEnabled(true);
       playAlarmTone();
       toast.success(t("appointments.sound_test"));
     } catch {
@@ -198,20 +244,36 @@ function AppointmentsPage() {
   };
 
   const playAlarmTone = () => {
-    const context = audioContextRef.current;
-    if (!context || context.state !== "running") return;
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = "square";
-    oscillator.frequency.setValueAtTime(880, context.currentTime);
-    oscillator.frequency.setValueAtTime(660, context.currentTime + 0.2);
-    gain.gain.setValueAtTime(0.001, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.8, context.currentTime + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.45);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.46);
+    let context = audioContextRef.current;
+    if (!context) {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        context = new AudioCtx();
+        audioContextRef.current = context;
+      } catch (e) {
+        return;
+      }
+    }
+    if (!context) return;
+    if (context.state === "suspended") {
+      context.resume().catch(() => {});
+    }
+    try {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(880, context.currentTime);
+      oscillator.frequency.setValueAtTime(660, context.currentTime + 0.2);
+      gain.gain.setValueAtTime(0.001, context.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.85, context.currentTime + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.45);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.46);
+    } catch (e) {
+      console.warn("Audio play error:", e);
+    }
   };
 
   const startAlarmSound = () => {
@@ -303,6 +365,20 @@ function AppointmentsPage() {
   };
 
   const addMedication = async () => {
+    // Proactively unlock AudioContext and request notification permissions on user interaction
+    if (!audioContextRef.current) {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioContextRef.current = new AudioCtx();
+      } catch {}
+    }
+    if (audioContextRef.current?.state === "suspended") {
+      audioContextRef.current.resume().catch(() => {});
+    }
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      void Notification.requestPermission().then((perm) => setNotificationPermission(perm)).catch(() => {});
+    }
+
     if (!medicineName || !medicineDosage || !medicineDurationDays) {
       toast.error(t("appointments.complete_medicine"));
       return;
@@ -409,23 +485,34 @@ function AppointmentsPage() {
               </Button>
             </div>
             <Card className="grid gap-4 p-4 liquid-glass">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-semibold">{t("appointments.medicine_title")}</h2>
                   <p className="text-xs text-muted-foreground">
                     {t("appointments.medicine_separate")}
                   </p>
                 </div>
-                {notificationPermission !== "granted" && (
-                  <Button variant="outline" size="sm" onClick={enableAppointmentReminders}>
-                    <Bell className="mr-2 h-4 w-4" />
-                    {t("appointments.enable_reminders")}
+                <div className="flex flex-wrap items-center gap-2">
+                  {notificationPermission !== "granted" ? (
+                    <Button variant="outline" size="sm" onClick={enableAppointmentReminders}>
+                      <Bell className="mr-2 h-4 w-4" />
+                      {t("appointments.enable_reminders")}
+                    </Button>
+                  ) : (
+                    <Badge variant="outline" className="gap-1 border-emerald-500/40 text-emerald-400 py-1 px-2.5">
+                      <Check className="h-3.5 w-3.5" /> Reminders On
+                    </Badge>
+                  )}
+                  <Button
+                    variant={soundEnabled ? "secondary" : "outline"}
+                    size="sm"
+                    onClick={() => void enableAlarmSound()}
+                    className={soundEnabled ? "border border-primary/40 text-primary" : ""}
+                  >
+                    <Volume2 className="mr-2 h-4 w-4" />
+                    {soundEnabled ? "Alarm Sound Active (Test)" : t("appointments.enable_sound")}
                   </Button>
-                )}
-                <Button variant="outline" size="sm" onClick={() => void enableAlarmSound()}>
-                  <Bell className="mr-2 h-4 w-4" />
-                  {t("appointments.enable_sound")}
-                </Button>
+                </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="grid gap-1">
@@ -558,23 +645,39 @@ function AppointmentsPage() {
                           {medication.dosage} ·{" "}
                           {medication.frequency === 2
                             ? `${medication.time} + ${medication.second_time ?? "20:00"}`
-                            : medication.time}{" "}
+                            : medication.time}
+                          {medication.time_of_day === "night" && !medication.time.startsWith("2")
+                            ? ` (${medication.time} PM)`
+                            : ""}{" "}
                           · {t(`appointments.${medication.food_timing}`)} ·{" "}
                           {medication.duration_days > 0
                             ? `${medication.duration_days} ${t("appointments.days")}`
                             : t("appointments.unlimited")}
                         </p>
                       </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="ml-auto h-8 w-8"
-                        onClick={() => void deleteMedication(medication.id)}
-                        aria-label={t("appointments.delete_medicine")}
-                      >
-                        <X className="h-4 w-4" />
-                      </Button>
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs border-primary/40 hover:bg-primary/10 gap-1 px-2.5"
+                          onClick={() => triggerMedicationAlarm(medication)}
+                          title="Preview alarm sound & modal"
+                        >
+                          <Bell className="h-3.5 w-3.5 text-primary" />
+                          Test Alarm
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          onClick={() => void deleteMedication(medication.id)}
+                          aria-label={t("appointments.delete_medicine")}
+                        >
+                          <X className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
