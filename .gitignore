@@ -31,6 +31,8 @@ __pycache__/
 *.so
 .venv/
 backend/.venv/
+*.db
+backend/sql_app.db
 
 # Editor directories and files
 .vscode/*

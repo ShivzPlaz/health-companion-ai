@@ -12,6 +12,7 @@ class User(Base):
     is_active = Column(Boolean, default=True)
 
     chats = relationship("Chat", back_populates="owner")
+    reports = relationship("LabReport", back_populates="user")
 
 class Chat(Base):
     __tablename__ = "chats"
@@ -73,3 +74,16 @@ class Medication(Base):
     second_time = Column(String, nullable=True)
     taken = Column(Boolean, default=False)
     image = Column(Text, nullable=True)
+
+class LabReport(Base):
+    __tablename__ = "lab_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    file_name = Column(String, default="Medical_Report.pdf")
+    file_type = Column(String, default="pdf") # 'pdf' or 'image'
+    file_data = Column(Text, nullable=True) # base64 data preview
+    analysis = Column(Text)
+    created_at = Column(String)
+
+    user = relationship("User", back_populates="reports")

@@ -4,7 +4,9 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
+  Ambulance,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
@@ -20,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Satellite,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -55,6 +58,8 @@ interface GpsPacket {
   satellites: number;
   gps_fix: boolean;
   sos_active: boolean;
+  ambulance_requested?: boolean;
+  hardware_button_pressed?: boolean;
   timestamp: string | null;
   connected: boolean;
   is_fresh: boolean;
@@ -81,6 +86,8 @@ export function GpsTrackerDashboard() {
     satellites: 0,
     gps_fix: false,
     sos_active: false,
+    ambulance_requested: false,
+    hardware_button_pressed: false,
     timestamp: null,
     connected: false,
     is_fresh: false,
@@ -96,6 +103,37 @@ export function GpsTrackerDashboard() {
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [showTroubleshooting, setShowTroubleshooting] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<string>("");
+  const [ambulanceRequestedLocally, setAmbulanceRequestedLocally] = useState<boolean>(false);
+  const [isSendingAmbulanceCmd, setIsSendingAmbulanceCmd] = useState<boolean>(false);
+  const [dispatchStatusMsg, setDispatchStatusMsg] = useState<string>("");
+
+  const handleRequestAmbulance = async () => {
+    setIsSendingAmbulanceCmd(true);
+    setDispatchStatusMsg("Sending SOS alert to Arduino via USB serial...");
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ambulance/request`, { method: "POST" });
+      const data = await res.json();
+      setAmbulanceRequestedLocally(true);
+      setSosDismissed(false);
+      setDispatchStatusMsg(data.message || "Alert sent to Arduino! Now press the physical button on Pin D2.");
+    } catch (err) {
+      console.error("Failed to dispatch ambulance request:", err);
+      setDispatchStatusMsg("Error communicating with backend.");
+    } finally {
+      setIsSendingAmbulanceCmd(false);
+    }
+  };
+
+  const handleResetSystem = async () => {
+    try {
+      await fetch(`${API_BASE_URL}/api/gps/reset`, { method: "POST" });
+      setAmbulanceRequestedLocally(false);
+      setSosDismissed(true);
+      setDispatchStatusMsg("");
+    } catch (err) {
+      console.error("Failed to reset:", err);
+    }
+  };
 
   // Refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -343,7 +381,10 @@ export function GpsTrackerDashboard() {
         if (prev.length > 0 && prev[0].timestamp === now) return prev;
         return [
           {
-            id: crypto.randomUUID(),
+            id:
+              typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? crypto.randomUUID()
+                : "sos-" + Date.now().toString(36) + "-" + Math.random().toString(36).substring(2, 7),
             timestamp: now,
             lat: gpsData.latitude,
             lng: gpsData.longitude,
@@ -491,6 +532,53 @@ export function GpsTrackerDashboard() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl mx-auto w-full p-4 sm:p-6 space-y-6">
+        {/* Ambulance Dispatched Banner (Waiting for physical push button confirmation) */}
+        <AnimatePresence>
+          {(ambulanceRequestedLocally || gpsData.ambulance_requested) && !gpsData.sos_active && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: -10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: -10 }}
+              className="rounded-2xl border-2 border-amber-500 bg-amber-950/90 text-white p-5 shadow-2xl shadow-amber-950/80 animate-pulse relative overflow-hidden"
+            >
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="p-3 bg-amber-600 rounded-xl shadow-lg">
+                    <Ambulance className="h-8 w-8 text-white animate-bounce" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-xl sm:text-2xl font-black tracking-wide text-amber-100">
+                        AMBULANCE SOS SENT TO ARDUINO!
+                      </h2>
+                      <Badge className="bg-amber-600 text-white uppercase text-[11px] font-bold">
+                        Awaiting Push Button
+                      </Badge>
+                    </div>
+                    <p className="text-sm text-amber-200 mt-1">
+                      Arduino LCD display: <b className="font-mono bg-black/40 px-1.5 py-0.5 rounded text-amber-300">!AMBULANCE REQ! / PRESS BTN TO ACK</b>
+                    </p>
+                    <p className="text-xs text-amber-300 mt-1">
+                      👉 <b>Now press the physical push button on Arduino (Pin D2)</b> to transmit the live GPS location back to this map.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleResetSystem}
+                    className="border-amber-400/50 bg-amber-900/40 text-amber-100 hover:bg-amber-900/60"
+                  >
+                    Cancel Request
+                  </Button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* SOS Emergency Alert Banner (Shown prominently when SOS is pressed on Arduino) */}
         <AnimatePresence>
           {gpsData.sos_active && !sosDismissed && (
@@ -508,18 +596,18 @@ export function GpsTrackerDashboard() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="text-xl sm:text-2xl font-black tracking-wide text-red-100">
-                        EMERGENCY SOS BUTTON ACTIVATED!
+                        EMERGENCY SOS & LIVE LOCATION TRANSMITTED!
                       </h2>
                       <Badge className="bg-red-600 text-white uppercase text-[11px] font-bold">
-                        Hardware Trigger
+                        Hardware Triggered
                       </Badge>
                     </div>
                     <p className="text-sm text-red-200 mt-1">
-                      The physical SOS push button on Arduino Pin D2 is currently engaged.
+                      The physical SOS push button on Arduino Pin D2 was pressed. Live GPS coordinates are broadcasting!
                     </p>
                     {gpsData.latitude !== null && gpsData.longitude !== null && (
                       <p className="text-xs font-mono text-red-300 mt-1">
-                        GPS Coordinates: <b>{gpsData.latitude.toFixed(6)}° N, {gpsData.longitude.toFixed(6)}° E</b> (Satellites: {gpsData.satellites})
+                        Live GPS Coordinates: <b>{gpsData.latitude.toFixed(6)}° N, {gpsData.longitude.toFixed(6)}° E</b> (Satellites: {gpsData.satellites})
                       </p>
                     )}
                   </div>
@@ -547,6 +635,43 @@ export function GpsTrackerDashboard() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Two-Way Hardware Action Card */}
+        <Card className="bg-gradient-to-r from-red-950/60 via-slate-900/80 to-slate-900/80 border-2 border-red-500/40 p-4 sm:p-5 rounded-2xl shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-3 rounded-xl bg-red-600/30 border border-red-500/40 text-red-400">
+              <Ambulance className="h-6 w-6" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white text-base">Two-Way Hardware SOS Dispatch</h3>
+              <p className="text-xs text-slate-400">
+                1. Click <b>Request Ambulance</b> to notify Arduino &middot; 2. Press <b>Physical Push Button (Pin D2)</b> to transmit live location to map
+              </p>
+              {dispatchStatusMsg && (
+                <p className="text-xs text-amber-300 mt-1 font-mono font-medium">{dispatchStatusMsg}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 w-full md:w-auto">
+            <Button
+              onClick={handleRequestAmbulance}
+              disabled={isSendingAmbulanceCmd}
+              className="bg-red-600 hover:bg-red-500 text-white font-bold h-11 px-5 shadow-lg shadow-red-900/50 rounded-xl flex-1 md:flex-initial"
+            >
+              <Ambulance className="h-4 w-4 mr-2" />
+              {isSendingAmbulanceCmd ? "Sending to Arduino..." : "Request Ambulance"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleResetSystem}
+              className="border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white h-11 rounded-xl"
+            >
+              Reset
+            </Button>
+          </div>
+        </Card>
 
         {/* 6 GPS Metric Cards Grid */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -664,6 +789,34 @@ export function GpsTrackerDashboard() {
 
           {/* Leaflet Map DOM Element */}
           <div ref={mapContainerRef} className="w-full h-[450px] sm:h-[520px] z-10" />
+
+          {/* Overlay when Ambulance has been requested from Web, awaiting hardware push button */}
+          {(ambulanceRequestedLocally || gpsData.ambulance_requested) && !gpsData.sos_active && !gpsData.hardware_button_pressed && (
+            <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-md z-[350] flex flex-col items-center justify-center p-6 text-center">
+              <div className="max-w-md bg-slate-900 border-2 border-amber-500/60 p-6 rounded-2xl shadow-2xl">
+                <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 mb-3">
+                  <Ambulance className="h-7 w-7 animate-bounce" />
+                </div>
+                <h3 className="text-lg font-black text-white">Ambulance Request Dispatched!</h3>
+                <p className="text-xs text-amber-300 font-mono mt-1">
+                  Arduino LCD: <b>!AMBULANCE REQ!! / PRESS BTN TO ACK</b>
+                </p>
+                <div className="bg-amber-950/60 border border-amber-500/30 p-3.5 rounded-xl text-xs text-amber-200 mt-4 leading-relaxed text-left">
+                  👉 <b>Map is held on standby:</b> Press the physical push button on <b>Pin D2</b> on your Arduino board to transmit and reveal your live GPS coordinates on this map!
+                </div>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleResetSystem}
+                    className="border-slate-700 text-xs text-slate-300"
+                  >
+                    Cancel Request
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Overlay notice when GPS fix has not been acquired yet */}
           {!gpsData.gps_fix && (

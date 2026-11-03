@@ -71,7 +71,7 @@ function LoginPage() {
       subtitle={
         isRegister
           ? "Sign up to start your health journey."
-          : "Sign in to access your health workspace."
+          : "Sign in to access your personal health hub."
       }
       footer={
         isRegister ? (

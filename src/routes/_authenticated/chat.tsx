@@ -13,7 +13,6 @@ import {
   FileText,
   Image as ImageIcon,
   MessageSquare,
-  Sparkles,
   AlertTriangle,
   Phone,
   Trash2,
@@ -22,8 +21,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Badge } from "@/components/ui/badge";
-import { ThemeToggle } from "@/components/theme-toggle";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,7 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
-import { getToken } from "@/lib/auth";
+import { getToken, signOut } from "@/lib/auth";
 import { API_BASE_URL, apiFetch } from "@/lib/api";
 import { useTranslation } from "react-i18next";
 
@@ -85,6 +82,17 @@ type Msg = {
 };
 type Chat = { id: number; title: string };
 
+function safeUUID(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    try {
+      return crypto.randomUUID();
+    } catch {
+      // Insecure context fallback
+    }
+  }
+  return "msg-" + Date.now().toString(36) + "-" + Math.random().toString(36).substring(2, 9);
+}
+
 function ChatPage() {
   const navigate = useNavigate();
   const [messages, setMessages] = useState<Msg[]>([
@@ -109,28 +117,30 @@ function ChatPage() {
 
   // Initialize and fetch chats
   useEffect(() => {
-    fetchChats();
+    fetchChats(true);
   }, []);
 
-  const fetchChats = async () => {
+  const fetchChats = async (selectFirst: boolean = true) => {
     try {
       const token = getToken();
       if (!token) {
+        signOut();
         navigate({ to: "/login" });
         return;
       }
-      const res = await fetch(`${API_BASE_URL}/api/chats`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await apiFetch("/api/chats");
       if (res.ok) {
         const data = await res.json();
         setChats(data);
-        if (data.length > 0) {
-          loadChat(data[0].id);
-        } else {
-          startNewChat();
+        if (selectFirst) {
+          if (data.length > 0) {
+            loadChat(data[0].id);
+          } else {
+            startNewChat();
+          }
         }
       } else if (res.status === 401) {
+        signOut();
         toast.error("Session expired. Please log in again.");
         navigate({ to: "/login" });
       } else {
@@ -145,20 +155,20 @@ function ChatPage() {
     try {
       const token = getToken();
       if (!token) {
+        signOut();
         navigate({ to: "/login" });
         return null;
       }
-      const res = await fetch(`${API_BASE_URL}/api/chats`, {
+      const res = await apiFetch("/api/chats", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
         const data = await res.json();
-        setChats((prev) => [...prev, data]);
+        setChats((prev) => [data, ...prev.filter((c) => c.id !== data.id)]);
         setCurrentChatId(data.id);
         setMessages([
           {
-            id: "init",
+            id: safeUUID(),
             role: "ai",
             text: "Hi! I'm NexCure. Tell me what's going on — your symptoms, when they started, and how severe they feel.",
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -167,6 +177,7 @@ function ChatPage() {
         toast.success(t("chat.new_consultation"));
         return data.id;
       } else if (res.status === 401) {
+        signOut();
         toast.error("Session expired. Please log in again.");
         navigate({ to: "/login" });
         return null;
@@ -184,9 +195,12 @@ function ChatPage() {
     setMessages([]);
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE_URL}/api/chats/${id}/messages`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      if (!token) {
+        signOut();
+        navigate({ to: "/login" });
+        return;
+      }
+      const res = await apiFetch(`/api/chats/${id}/messages`);
       if (res.ok) {
         const data = (await res.json()) as ChatMessageResponse[];
         const loadedMsgs: Msg[] = data.map((m) => ({
@@ -197,13 +211,16 @@ function ChatPage() {
         }));
         if (loadedMsgs.length === 0) {
           loadedMsgs.push({
-            id: "init",
+            id: safeUUID(),
             role: "ai",
             text: "Hi! I'm NexCure. Tell me what's going on — your symptoms, when they started, and how severe they feel.",
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           });
         }
         setMessages(loadedMsgs);
+      } else if (res.status === 401) {
+        signOut();
+        navigate({ to: "/login" });
       }
     } catch (e) {
       toast.error(t("chat.msg_error"));
@@ -279,7 +296,9 @@ function ChatPage() {
     if (isTyping) return;
     const value = (text ?? input).trim();
     if (!value && !attachedImage) return;
-    if (!getToken()) {
+    const token = getToken();
+    if (!token) {
+      signOut();
       navigate({ to: "/login" });
       return;
     }
@@ -295,7 +314,7 @@ function ChatPage() {
     const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const imgToSend = attachedImage;
     const newUserMsg: Msg = {
-      id: crypto.randomUUID(),
+      id: safeUUID(),
       role: "user",
       text: value,
       time: now,
@@ -315,7 +334,7 @@ function ChatPage() {
         setMessages((m) => [
           ...m,
           {
-            id: crypto.randomUUID(),
+            id: safeUUID(),
             role: "ai",
             text: t("chat.emergency_ai"),
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -327,17 +346,14 @@ function ChatPage() {
     }
 
     try {
-      const token = getToken();
-      if (!token) {
+      const currentAuthToken = getToken();
+      if (!currentAuthToken) {
+        signOut();
         navigate({ to: "/login" });
         return;
       }
       const res = await apiFetch(`/api/chats/${chatId}/messages`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
         body: JSON.stringify({
           content: value,
           images: imgToSend ? [imgToSend] : undefined,
@@ -345,34 +361,33 @@ function ChatPage() {
       });
 
       if (!res.ok) {
-        if (res.status === 401) navigate({ to: "/login" });
-        throw new Error("Backend returned an error");
+        if (res.status === 401) {
+          signOut();
+          navigate({ to: "/login" });
+        }
+        throw new Error("Backend returned an error (" + res.status + ")");
       }
 
       const data = await res.json();
       setMessages((m) => [
         ...m,
         {
-          id: crypto.randomUUID(),
+          id: safeUUID(),
           role: "ai",
           text: data.reply,
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
       ]);
 
-      // Refresh chat list to update title if it's the first message
-      if (messages.length <= 1) {
-        fetchChats();
-      }
+      // Refresh chat list to update title without resetting active chat
+      fetchChats(false);
     } catch (err) {
       console.error(err);
       toast.error(t("chat.backend_error"));
-      setInput(value);
-      setAttachedImage(imgToSend);
       setMessages((m) => [
         ...m,
         {
-          id: crypto.randomUUID(),
+          id: safeUUID(),
           role: "ai",
           text: t("chat.backend_ai"),
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -418,12 +433,6 @@ function ChatPage() {
               {chats.find((c) => c.id === currentChatId)?.title || t("chat.title")}
             </h1>
             <p className="text-xs text-muted-foreground">{t("chat.subtitle")}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="hidden rounded-full sm:inline-flex">
-              <Sparkles className="mr-1 h-3 w-3" /> Pro
-            </Badge>
-            <ThemeToggle />
           </div>
         </header>
 
@@ -559,11 +568,12 @@ function ChatPage() {
                 <Mic className="h-5 w-5" />
               </Button>
               <Button
-                type="submit"
+                type="button"
+                onClick={() => void send()}
                 disabled={isTyping || (!input.trim() && !attachedImage)}
                 aria-label={isTyping ? t("chat.sending") : t("chat.send")}
                 size="icon"
-                className="liquid-glass text-foreground hover:opacity-95 border border-border/50"
+                className="liquid-glass text-foreground hover:opacity-95 border border-border/50 cursor-pointer"
               >
                 {isTyping ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -583,6 +593,169 @@ function ChatPage() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function renderInline(str: string): React.ReactNode {
+  const parts = str.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      return (
+        <strong key={i} className="font-semibold text-foreground">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
+      return (
+        <em key={i} className="italic text-foreground/90">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return (
+        <code key={i} className="px-1.5 py-0.5 rounded bg-muted/60 font-mono text-xs text-primary">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
+type ParsedBlock =
+  | { type: "heading"; level: number; text: string }
+  | { type: "ol"; items: { num: string; text: string }[] }
+  | { type: "ul"; items: { text: string }[] }
+  | { type: "p"; text: string };
+
+function FormattedMessage({ text }: { text: string }) {
+  if (!text) return null;
+
+  // Normalize line endings and separate inline points/headers if squashed
+  const normalized = text
+    .replace(/\r\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/(\s+)(?=\d+[\.\)]\s+)/g, "\n")
+    .replace(/(\s+)(?=\*\*[^*]+:\*\*)/g, "\n\n");
+
+  const lines = normalized.split("\n");
+  const blocks: ParsedBlock[] = [];
+  let currentList:
+    | { type: "ol"; items: { num: string; text: string }[] }
+    | { type: "ul"; items: { text: string }[] }
+    | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (currentList) {
+        blocks.push(currentList);
+        currentList = null;
+      }
+      continue;
+    }
+
+    // Numbered list item: 1. Item or 1) Item
+    const numMatch = trimmed.match(/^(\d+)[\.\)]\s+(.*)$/);
+    if (numMatch) {
+      if (!currentList || currentList.type !== "ol") {
+        if (currentList) blocks.push(currentList);
+        currentList = { type: "ol", items: [] };
+      }
+      currentList.items.push({ num: numMatch[1], text: numMatch[2] });
+      continue;
+    }
+
+    // Bullet list item: - Item, * Item, • Item
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.*)$/);
+    if (bulletMatch) {
+      if (!currentList || currentList.type !== "ul") {
+        if (currentList) blocks.push(currentList);
+        currentList = { type: "ul", items: [] };
+      }
+      currentList.items.push({ text: bulletMatch[1] });
+      continue;
+    }
+
+    if (currentList) {
+      blocks.push(currentList);
+      currentList = null;
+    }
+
+    // Markdown heading: #, ##, ###
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if (headingMatch) {
+      blocks.push({ type: "heading", level: headingMatch[1].length, text: headingMatch[2] });
+      continue;
+    }
+
+    // Standalone bold heading: **What to do:** or **Possible Causes:**
+    const boldHeaderMatch = trimmed.match(/^\*\*([^*]+)\*\*$/);
+    if (boldHeaderMatch) {
+      blocks.push({ type: "heading", level: 3, text: boldHeaderMatch[1] });
+      continue;
+    }
+
+    blocks.push({ type: "p", text: trimmed });
+  }
+
+  if (currentList) {
+    blocks.push(currentList);
+  }
+
+  return (
+    <div className="space-y-2 leading-relaxed text-sm">
+      {blocks.map((block, idx) => {
+        if (block.type === "heading") {
+          return (
+            <div
+              key={idx}
+              className={`font-semibold flex items-center gap-1.5 ${
+                block.level <= 2
+                  ? "text-base font-bold text-foreground pt-3 pb-1 border-b border-border/40"
+                  : "text-sm text-primary pt-2 pb-0.5"
+              }`}
+            >
+              <span className="w-1.5 h-3.5 rounded bg-primary inline-block" />
+              <span>{renderInline(block.text)}</span>
+            </div>
+          );
+        }
+        if (block.type === "ol") {
+          return (
+            <ol key={idx} className="space-y-2 my-2 pl-0.5">
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="flex items-start gap-2.5 text-sm leading-relaxed">
+                  <span className="shrink-0 flex items-center justify-center w-5 h-5 rounded-full bg-primary/20 text-primary font-bold text-xs mt-0.5 border border-primary/30">
+                    {item.num}
+                  </span>
+                  <div className="flex-1 text-foreground/90 pt-0.5">{renderInline(item.text)}</div>
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        if (block.type === "ul") {
+          return (
+            <ul key={idx} className="space-y-2 my-2 pl-0.5">
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="flex items-start gap-2.5 text-sm leading-relaxed">
+                  <span className="shrink-0 w-2 h-2 rounded-full bg-primary mt-2 shadow-sm" />
+                  <div className="flex-1 text-foreground/90">{renderInline(item.text)}</div>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        return (
+          <p key={idx} className="text-sm leading-relaxed text-foreground/90">
+            {renderInline(block.text)}
+          </p>
+        );
+      })}
     </div>
   );
 }
@@ -608,7 +781,7 @@ function Bubble({ msg }: { msg: Msg }) {
       </div>
       <div className={`max-w-[78%] ${isAi ? "" : "items-end"}`}>
         <div
-          className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed liquid-glass text-foreground ${!isAi && "border border-primary/50"}`}
+          className={`rounded-2xl px-4 py-3 text-sm leading-relaxed liquid-glass text-foreground ${!isAi && "border border-primary/50"}`}
         >
           {msg.image && (
             <img
@@ -617,7 +790,7 @@ function Bubble({ msg }: { msg: Msg }) {
               className="mb-2 max-h-48 rounded-md object-cover border border-border/30"
             />
           )}
-          {msg.text}
+          {isAi ? <FormattedMessage text={msg.text} /> : <div className="whitespace-pre-wrap">{msg.text}</div>}
         </div>
         <p className={`mt-1 text-[11px] text-muted-foreground ${isAi ? "" : "text-right"}`}>
           {msg.time}

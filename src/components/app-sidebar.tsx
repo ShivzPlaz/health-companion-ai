@@ -9,7 +9,6 @@ import {
   Settings,
   LogOut,
   FileText,
-  Radio,
 } from "lucide-react";
 import {
   Sidebar,
@@ -68,11 +67,6 @@ const items = [
     titleKey: "sidebar.dashboard",
     url: "/dashboard",
     icon: LayoutDashboard,
-  },
-  {
-    titleKey: "sidebar.gps_tracker",
-    url: "/gps-tracker",
-    icon: Radio,
   },
 ];
 
@@ -144,7 +138,7 @@ export function AppSidebar() {
         </div>
 
         <SidebarGroup>
-          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+          <SidebarGroupLabel>Services</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {items.map((item) => {

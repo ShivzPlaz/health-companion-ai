@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ChevronDown } from "lucide-react";
 import logoImg from "@/assets/logo.png";
 
 export const Route = createFileRoute("/")({
@@ -25,22 +24,6 @@ function NexCureLanding() {
             <div className="flex items-center">
               <img src={logoImg} alt="Logo" className="h-[32px] w-auto object-contain" />
             </div>
-
-            {/* Center: Nav Items */}
-            <nav className="hidden md:flex items-center gap-6">
-              <button className="flex items-center gap-1 text-white/90 hover:text-white transition-colors text-sm font-medium">
-                Features <ChevronDown className="w-4 h-4" />
-              </button>
-              <button className="text-white/90 hover:text-white transition-colors text-sm font-medium">
-                Solutions
-              </button>
-              <button className="text-white/90 hover:text-white transition-colors text-sm font-medium">
-                Plans
-              </button>
-              <button className="flex items-center gap-1 text-white/90 hover:text-white transition-colors text-sm font-medium">
-                Learning <ChevronDown className="w-4 h-4" />
-              </button>
-            </nav>
 
             {/* Right: Sign Up */}
             <div className="flex items-center">

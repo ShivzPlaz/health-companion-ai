@@ -4,7 +4,6 @@ import { Calendar, Clock, MapPin, Star, UserRound, Plus, Bell, Pill, X, Check, V
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { toast } from "sonner";
 import { getToken } from "@/lib/auth";
 import { API_BASE_URL } from "@/lib/api";
@@ -469,7 +468,6 @@ function AppointmentsPage() {
           <h1 className="text-sm font-semibold">{t("appointments.title")}</h1>
           <p className="text-xs text-muted-foreground">{t("appointments.subtitle")}</p>
         </div>
-        <ThemeToggle />
       </header>
 
       <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-6 max-w-5xl mx-auto w-full">

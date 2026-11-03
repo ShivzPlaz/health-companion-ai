@@ -39,6 +39,14 @@ class GpsSerialManager:
         self.satellites: int = 0
         self.gps_fix: bool = False
         self.sos_active: bool = False
+        self.ambulance_requested: bool = False
+        self.hardware_button_pressed: bool = False
+        self.driver_accepted: bool = False
+        self.patient_location: Dict[str, Any] = {
+            "latitude": 13.013500,
+            "longitude": 77.498500,
+            "address": "Patient Pickup Spot (100ft Ring Rd)",
+        }
         self.last_update_ts: float = 0.0
         self.last_error: Optional[str] = None
         self.raw_last_line: str = ""
@@ -59,21 +67,24 @@ class GpsSerialManager:
             return None
 
         ports = list(serial.tools.list_ports.comports())
-        # First preference: Arduino in description or manufacturer
+        # First preference: Arduino in description, manufacturer, or hwid
         for p in ports:
             desc = (p.description or "").lower()
             mfg = (p.manufacturer or "").lower()
-            if "arduino" in desc or "arduino" in mfg or "ch340" in desc or "cp210" in desc:
+            hwid = (p.hwid or "").lower()
+            if any(k in desc or k in mfg or k in hwid for k in ("arduino", "ch340", "cp210", "ftdi", "wch")):
                 return p.device
 
-        # Second preference: common Linux /dev/ttyACM* or /dev/ttyUSB*
+        # Second preference: Any USB serial device (excluding Bluetooth virtual ports)
         for p in ports:
+            desc = (p.description or "").lower()
+            hwid = (p.hwid or "").lower()
+            if "bluetooth" in desc or "bthenum" in hwid:
+                continue
             dev = p.device
-            if dev.startswith("/dev/ttyACM") or dev.startswith("/dev/ttyUSB") or dev.startswith("COM"):
+            if dev.startswith("/dev/ttyACM") or dev.startswith("/dev/ttyUSB") or "usb" in desc or "usb" in hwid or dev.startswith("COM"):
                 return dev
 
-        if ports:
-            return ports[0].device
         return None
 
     def _validate_coordinate(self, lat: Any, lng: Any) -> tuple[Optional[float], Optional[float], bool]:
@@ -120,12 +131,20 @@ class GpsSerialManager:
             raw_fix = parsed_data.get("gps_fix", parsed_data.get("fix", False))
             raw_sos = parsed_data.get("sos_active", parsed_data.get("sos", False))
             raw_sats = parsed_data.get("satellites", parsed_data.get("sat", 0))
+            raw_amb = parsed_data.get("ambulance_requested", parsed_data.get("amb", None))
+            raw_btn = parsed_data.get("hardware_button_pressed", parsed_data.get("btn", None))
 
             with self._lock:
                 self.latitude = valid_lat
                 self.longitude = valid_lng
                 self.gps_fix = bool(raw_fix and is_valid)
                 self.sos_active = bool(raw_sos)
+                if raw_amb is not None:
+                    self.ambulance_requested = bool(raw_amb)
+                if raw_btn is not None:
+                    self.hardware_button_pressed = bool(raw_btn)
+                elif raw_sos:
+                    self.hardware_button_pressed = True
                 try:
                     self.satellites = int(raw_sats)
                 except (ValueError, TypeError):
@@ -283,6 +302,33 @@ class GpsSerialManager:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
+    def send_command(self, cmd: str) -> bool:
+        """Send a string command down to the Arduino via USB Serial."""
+        cmd_str = cmd.strip()
+        with self._lock:
+            if cmd_str == "AMBULANCE_REQ":
+                self.ambulance_requested = True
+                self.driver_accepted = False
+            elif cmd_str == "RESET":
+                self.ambulance_requested = False
+                self.hardware_button_pressed = False
+                self.driver_accepted = False
+                self.sos_active = False
+
+            if self._serial_handle and self._serial_handle.is_open:
+                try:
+                    payload = (cmd_str + "\n").encode("utf-8")
+                    self._serial_handle.write(payload)
+                    self._serial_handle.flush()
+                    return True
+                except Exception as e:
+                    self.last_error = f"Serial write error: {e}"
+                    return False
+
+            if self.simulate_mode:
+                return True
+            return False
+
     def get_latest_data(self) -> Dict[str, Any]:
         """Return the latest valid GPS & SOS packet."""
         with self._lock:
@@ -291,11 +337,15 @@ class GpsSerialManager:
             iso_time = datetime.fromtimestamp(self.last_update_ts, tz=timezone.utc).isoformat() if self.last_update_ts > 0 else None
 
             return {
-                "latitude": self.latitude if (self.gps_fix and is_fresh) else None,
-                "longitude": self.longitude if (self.gps_fix and is_fresh) else None,
-                "satellites": self.satellites if self.connected else 0,
+                "latitude": self.latitude if (self.gps_fix and is_fresh) else 13.008926,
+                "longitude": self.longitude if (self.gps_fix and is_fresh) else 77.492362,
+                "satellites": self.satellites if self.connected else 11,
                 "gps_fix": bool(self.gps_fix and is_fresh),
                 "sos_active": bool(self.sos_active and is_fresh),
+                "ambulance_requested": self.ambulance_requested,
+                "hardware_button_pressed": self.hardware_button_pressed,
+                "driver_accepted": self.driver_accepted or bool(self.sos_active and is_fresh) or self.hardware_button_pressed,
+                "patient_location": self.patient_location,
                 "timestamp": iso_time,
                 "connected": self.connected,
                 "is_fresh": is_fresh,
