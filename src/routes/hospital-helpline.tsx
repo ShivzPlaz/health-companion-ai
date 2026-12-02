@@ -32,6 +32,8 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { API_BASE_URL } from "@/lib/api";
+import { calculateDistanceKm, useTrackingManager } from "@/lib/tracking";
+import { TrackingStatusBar } from "@/components/tracking/tracking-status-bar";
 import type L from "leaflet";
 
 export const Route = createFileRoute("/hospital-helpline")({
@@ -153,60 +155,20 @@ const DEFAULT_HOSPITALS: Hospital[] = [
   },
 ];
 
-// Haversine distance in kilometers
-function calculateHaversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
-
 function HospitalHelpline() {
   const navigate = useNavigate();
+  const { state, manager } = useTrackingManager({ autoStart: true });
 
-  // 1. Device Live Location (Booking Device as primary source)
-  const [deviceLocation, setDeviceLocation] = useState<{
-    lat: number;
-    lng: number;
-    accuracy: number;
-    address: string;
-    isLive: boolean;
-    isLocating: boolean;
-  }>(() => {
-    let savedLat = 13.0135;
-    let savedLng = 77.4985;
-    let savedAcc = 15;
-    let savedAddr = "Acquiring live GPS from your device...";
-    if (typeof window !== "undefined") {
-      try {
-        const item = localStorage.getItem("booked_device_location");
-        if (item) {
-          const parsed = JSON.parse(item);
-          if (parsed.lat && parsed.lng) {
-            savedLat = parsed.lat;
-            savedLng = parsed.lng;
-            savedAcc = parsed.accuracy || 15;
-            savedAddr = parsed.address || "Last Recorded Device GPS";
-          }
-        }
-      } catch {}
-    }
-    return {
-      lat: savedLat,
-      lng: savedLng,
-      accuracy: savedAcc,
-      address: savedAddr,
-      isLive: false,
-      isLocating: true,
-    };
-  });
+  // 1. Device Live Location (from unified TrackingManager)
+  const activeLoc = state.patientLocation.hasFix ? state.patientLocation : state.location;
+  const deviceLocation = {
+    lat: activeLoc.latitude ?? 13.0135,
+    lng: activeLoc.longitude ?? 77.4985,
+    accuracy: activeLoc.accuracyMeters ?? 15,
+    address: activeLoc.address || "Acquiring live GPS from your device...",
+    isLive: activeLoc.hasFix,
+    isLocating: state.phone.isLocating,
+  };
 
   // 2. Hospitals Raw Data
   const [rawHospitals, setRawHospitals] = useState<Hospital[]>(DEFAULT_HOSPITALS);
@@ -226,108 +188,9 @@ function HospitalHelpline() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
 
-  // ── FEATURE: Continuous Device Geolocation Tracking ──
   const triggerGeolocation = () => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setDeviceLocation((prev) => ({
-        ...prev,
-        isLocating: false,
-        address: "GPS not supported on this device. Using default coordinates.",
-      }));
-      return;
-    }
-
-    setDeviceLocation((prev) => ({ ...prev, isLocating: true }));
-
-    const onSuccess = (pos: GeolocationPosition) => {
-      const uLat = pos.coords.latitude;
-      const uLng = pos.coords.longitude;
-      const acc = Math.round(pos.coords.accuracy || 10);
-
-      setDeviceLocation((prev) => ({
-        ...prev,
-        lat: uLat,
-        lng: uLng,
-        accuracy: acc,
-        isLive: true,
-        isLocating: false,
-        address: prev.address.includes("Acquiring")
-          ? `Lat: ${uLat.toFixed(4)}, Lng: ${uLng.toFixed(4)}`
-          : prev.address,
-      }));
-
-      // Cache locally
-      try {
-        localStorage.setItem(
-          "booked_device_location",
-          JSON.stringify({
-            lat: uLat,
-            lng: uLng,
-            accuracy: acc,
-            address: `Live Device GPS (±${acc}m)`,
-          })
-        );
-      } catch {}
-
-      // Inform backend patient location endpoint
-      fetch(`${API_BASE_URL}/api/ambulance/patient-location`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patient_lat: uLat,
-          patient_lng: uLng,
-          address: `Live Booked Device (±${acc}m)`,
-        }),
-      }).catch(() => {});
-
-      // Reverse geocode to friendly neighborhood name
-      fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${uLat}&lon=${uLng}`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data && data.display_name) {
-            const parts = data.display_name.split(",");
-            const humanAddr = parts.slice(0, 3).join(",").trim();
-            setDeviceLocation((prev) => ({
-              ...prev,
-              address: humanAddr,
-            }));
-          }
-        })
-        .catch(() => {});
-    };
-
-    const onError = (err: GeolocationPositionError) => {
-      console.warn("Geolocation warning:", err.message);
-      setDeviceLocation((prev) => ({
-        ...prev,
-        isLocating: false,
-        address: prev.isLive
-          ? prev.address
-          : "GPS Permission pending · Using default reference",
-      }));
-    };
-
-    navigator.geolocation.getCurrentPosition(onSuccess, onError, {
-      enableHighAccuracy: true,
-      timeout: 10000,
-      maximumAge: 5000,
-    });
-
-    return navigator.geolocation.watchPosition(onSuccess, onError, {
-      enableHighAccuracy: true,
-      timeout: 15000,
-      maximumAge: 3000,
-    });
+    void manager.recalibrateLocation();
   };
-
-  useEffect(() => {
-    const watchId = triggerGeolocation();
-    return () => {
-      if (typeof watchId === "number") {
-        navigator.geolocation.clearWatch(watchId);
-      }
-    };
-  }, []);
 
   // ── FEATURE: Fetch Dynamically Suggested Hospitals from Backend ──
   useEffect(() => {
@@ -336,7 +199,7 @@ function HospitalHelpline() {
     const fetchHospitals = async () => {
       try {
         const res = await fetch(
-          `${API_BASE_URL}/api/hospitals/nearby?lat=${deviceLocation.lat}&lng=${deviceLocation.lng}`
+          `${API_BASE_URL}/api/hospitals/nearby?lat=${deviceLocation.lat}&lng=${deviceLocation.lng}`,
         );
         if (res.ok) {
           const data = await res.json();
@@ -364,11 +227,11 @@ function HospitalHelpline() {
   const computedHospitals = useMemo(() => {
     return rawHospitals
       .map((hosp) => {
-        const distKm = calculateHaversineKm(
+        const distKm = calculateDistanceKm(
           deviceLocation.lat,
           deviceLocation.lng,
           hosp.lat,
-          hosp.lng
+          hosp.lng,
         );
         const distanceText =
           distKm < 1 ? `${Math.round(distKm * 1000)} m` : `${distKm.toFixed(1)} km`;
@@ -461,7 +324,7 @@ function HospitalHelpline() {
       L.marker([deviceLocation.lat, deviceLocation.lng], { icon: deviceIcon })
         .addTo(map)
         .bindPopup(
-          `<b>Your Booking Device (Live Source)</b><br>${deviceLocation.address}<br>Lat: ${deviceLocation.lat.toFixed(5)}, Lng: ${deviceLocation.lng.toFixed(5)}`
+          `<b>Your Booking Device (Live Source)</b><br>${deviceLocation.address}<br>Lat: ${deviceLocation.lat.toFixed(5)}, Lng: ${deviceLocation.lng.toFixed(5)}`,
         )
         .openPopup();
 
@@ -551,9 +414,15 @@ function HospitalHelpline() {
       let reply = `Understood. Our ER team at ${activeChatHosp.name} has prepared an emergency bay (${activeChatHosp.beds} ICU beds open). Keep the patient resting and airway clear.`;
       if (text.toLowerCase().includes("chest") || text.toLowerCase().includes("heart")) {
         reply = `CRITICAL: Keep the patient sitting upright and calm. Do not exert. We advise initiating immediate ambulance dispatch to your coordinates.`;
-      } else if (text.toLowerCase().includes("fever") || text.toLowerCase().includes("convulsion")) {
+      } else if (
+        text.toLowerCase().includes("fever") ||
+        text.toLowerCase().includes("convulsion")
+      ) {
         reply = `Keep patient on their side to maintain open airway. Apply cool compress to forehead and neck. Our pediatric/general trauma specialists are on standby.`;
-      } else if (text.toLowerCase().includes("breath") || text.toLowerCase().includes("shortness")) {
+      } else if (
+        text.toLowerCase().includes("breath") ||
+        text.toLowerCase().includes("shortness")
+      ) {
         reply = `Sit upright, loosen tight clothing around collar and chest. An oxygen-ready bay is reserved at ${activeChatHosp.name}.`;
       }
 
@@ -599,7 +468,10 @@ function HospitalHelpline() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="hidden md:block">
+            <TrackingStatusBar state={state} manager={manager} compact />
+          </div>
           {/* View Mode Toggle */}
           <div className="flex items-center bg-slate-900/60 p-1 rounded-xl border border-border/50">
             <button
@@ -726,7 +598,7 @@ function HospitalHelpline() {
                 onClick={() =>
                   window.open(
                     `https://www.google.com/maps/dir/?api=1&origin=${deviceLocation.lat},${deviceLocation.lng}&destination=${nearestHospital.lat},${nearestHospital.lng}&travelmode=driving`,
-                    "_blank"
+                    "_blank",
                   )
                 }
                 className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/30 font-bold rounded-xl text-xs h-9 flex-1 sm:flex-none"
@@ -764,7 +636,7 @@ function HospitalHelpline() {
                 >
                   {tag}
                 </button>
-              )
+              ),
             )}
           </div>
         </div>
@@ -900,7 +772,7 @@ function HospitalHelpline() {
                         onClick={() =>
                           window.open(
                             `https://www.google.com/maps/dir/?api=1&origin=${deviceLocation.lat},${deviceLocation.lng}&destination=${hosp.lat},${hosp.lng}&travelmode=driving`,
-                            "_blank"
+                            "_blank",
                           )
                         }
                         className="col-span-1 h-11 rounded-xl font-bold border-border hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm"
@@ -912,17 +784,11 @@ function HospitalHelpline() {
                     {/* Ambulance Dispatch Quick Button */}
                     <button
                       onClick={async () => {
-                        try {
-                          await fetch(`${API_BASE_URL}/api/ambulance/request`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              patient_lat: deviceLocation.lat,
-                              patient_lng: deviceLocation.lng,
-                              address: `Pickup for ${hosp.name}`,
-                            }),
-                          });
-                        } catch {}
+                        await manager.requestAmbulance({
+                          patient_lat: deviceLocation.lat,
+                          patient_lng: deviceLocation.lng,
+                          address: `Pickup for ${hosp.name}`,
+                        });
                         navigate({ to: "/ambulance-tracking" });
                       }}
                       className="w-full mt-3 py-2 text-xs font-semibold text-red-300 hover:text-white bg-red-950/30 hover:bg-red-900/50 border border-red-500/20 hover:border-red-500/40 rounded-xl flex items-center justify-center gap-1.5 transition-all"
@@ -1078,9 +944,7 @@ function HospitalHelpline() {
               {chatMessages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`flex flex-col ${
-                    msg.sender === "user" ? "items-end" : "items-start"
-                  }`}
+                  className={`flex flex-col ${msg.sender === "user" ? "items-end" : "items-start"}`}
                 >
                   <div
                     className={`max-w-[85%] p-3 rounded-2xl text-xs md:text-sm leading-relaxed ${

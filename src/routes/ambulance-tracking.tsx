@@ -3,38 +3,27 @@ import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowLeft,
-  MapPin,
   Ambulance,
   Phone,
   MessageSquare,
   Navigation,
   Activity,
   User,
-  Star,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
   Send,
   Radio,
-  Satellite,
-  ShieldAlert,
-  Volume2,
-  VolumeX,
   ExternalLink,
-  Compass,
-  Check,
   Locate,
   Play,
   Pause,
   RotateCcw,
-  Sparkles,
-  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { API_BASE_URL } from "@/lib/api";
+import { calculateDistanceMeters, useTrackingManager } from "@/lib/tracking";
+import { TrackingStatusBar } from "@/components/tracking/tracking-status-bar";
 import type L from "leaflet";
 
 export const Route = createFileRoute("/ambulance-tracking")({
@@ -44,24 +33,12 @@ export const Route = createFileRoute("/ambulance-tracking")({
       {
         name: "description",
         content:
-          "Two-way live ambulance tracking with real-time patient device GPS and driver hardware GPS.",
+          "Two-way live ambulance tracking with real-time patient device GPS and driver hardware/phone GPS.",
       },
     ],
   }),
   component: AmbulanceTracking,
 });
-
-interface GpsPacket {
-  latitude: number | null;
-  longitude: number | null;
-  satellites: number;
-  gps_fix: boolean;
-  sos_active: boolean;
-  ambulance_requested?: boolean;
-  hardware_button_pressed?: boolean;
-  driver_accepted?: boolean;
-  connected: boolean;
-}
 
 interface ChatMessage {
   id: string;
@@ -72,6 +49,7 @@ interface ChatMessage {
 
 export function AmbulanceTracking() {
   const navigate = useNavigate();
+  const { state, manager } = useTrackingManager({ autoStart: true });
 
   // Active View Tab: "patient" (Booked Person) or "driver" (Driver Console)
   const [activeTab, setActiveTab] = useState<"patient" | "driver">("patient");
@@ -79,34 +57,22 @@ export function AmbulanceTracking() {
   // Flow State
   const [isDriverAccepted, setIsDriverAccepted] = useState<boolean>(false);
   const [timelineStep, setTimelineStep] = useState<number>(2);
-  const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [computedDistance, setComputedDistance] = useState<string>("820 m");
   const [computedEta, setComputedEta] = useState<string>("3 min");
 
-  // 1. Booked Person's Device Live Location (Continuous watchPosition)
-  const [patientLoc, setPatientLoc] = useState<{
-    lat: number;
-    lng: number;
-    accuracy: number;
-    address: string;
-    isLiveDevice: boolean;
-  }>({
-    lat: 13.013500,
-    lng: 77.498500,
-    accuracy: 12,
-    address: "Acquiring your device's live GPS...",
-    isLiveDevice: false,
-  });
+  // 1. Booked Person's Device Live Location (sourced from unified TrackingManager)
+  const patientLoc = {
+    lat: state.patientLocation.latitude ?? 13.0135,
+    lng: state.patientLocation.longitude ?? 77.4985,
+    accuracy: state.patientLocation.accuracyMeters ?? 12,
+    address: state.patientLocation.address || "Acquiring your device's live GPS...",
+    isLiveDevice: state.patientLocation.hasFix,
+  };
 
-  // 2. Ambulance Hardware Data (Streaming from Arduino UNO on COM9)
-  const [ambGps, setAmbGps] = useState<GpsPacket>({
-    latitude: 13.008926,
-    longitude: 77.492362,
-    satellites: 11,
-    gps_fix: true,
-    sos_active: false,
-    connected: true,
-  });
+  // 2. Ambulance Location (Hardware GPS when connected, or standby reference)
+  const ambLat = state.ambulanceLocation.latitude ?? state.hardware.rawLatitude ?? 13.008926;
+  const ambLng = state.ambulanceLocation.longitude ?? state.hardware.rawLongitude ?? 77.492362;
+  const ambSatellites = state.hardware.connected ? state.hardware.rawSatellites || 11 : 0;
 
   // 3. Live Driver Approach State (Ambulance driving closer to patient)
   const [isApproaching, setIsApproaching] = useState<boolean>(true);
@@ -134,161 +100,41 @@ export function AmbulanceTracking() {
   const routeLineRef = useRef<L.Polyline | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Haversine distance formula in meters
-  const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
-    const R = 6371e3;
-    const φ1 = (lat1 * Math.PI) / 180;
-    const φ2 = (lat2 * Math.PI) / 180;
-    const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-    const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
-      Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
-  };
-
-  // ── FEATURE A: Continuous Device Geolocation Tracking for the Booked Person ──
+  // Sync driver acceptance from unified TrackingManager SOS state
   useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setPatientLoc((prev) => ({
-        ...prev,
-        address: "Device GPS unavailable · Using Default Location",
-      }));
-      return;
+    if (state.sos.driverAccepted || state.sos.hardwareButtonPressed || state.sos.active) {
+      setIsDriverAccepted(true);
+      setTimelineStep((prev) => (prev < 3 ? 3 : prev));
     }
+  }, [state.sos.driverAccepted, state.sos.hardwareButtonPressed, state.sos.active]);
 
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const uLat = pos.coords.latitude;
-        const uLng = pos.coords.longitude;
-        const acc = Math.round(pos.coords.accuracy || 15);
-
-        setPatientLoc({
-          lat: uLat,
-          lng: uLng,
-          accuracy: acc,
-          address: `Your Live Device GPS (±${acc}m accuracy)`,
-          isLiveDevice: true,
-        });
-
-        // Broadcast patient's continuous live coordinates to backend
-        fetch(`${API_BASE_URL}/api/ambulance/patient-location`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            patient_lat: uLat,
-            patient_lng: uLng,
-            address: `Patient Live Device (±${acc}m)`,
-          }),
-        }).catch(() => {});
-      },
-      (err) => {
-        console.warn("Geolocation watch error:", err.message);
-        setPatientLoc((prev) => ({
-          ...prev,
-          address: "Pickup: 2nd Main Rd (Location permission held)",
-        }));
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 1000,
-        timeout: 15000,
-      }
-    );
-
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-    };
-  }, []);
-
-  // ── FEATURE B: Connect WebSocket / REST to Arduino Driver Hardware ──
-  useEffect(() => {
-    let ws: WebSocket | null = null;
-    let isCancelled = false;
-
-    const connectWs = () => {
-      if (isCancelled) return;
-      const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = API_BASE_URL.replace(/^https?:\/\//, "");
-      const wsUrl = `${wsProtocol}//${host}/ws/gps`;
-
-      try {
-        ws = new WebSocket(wsUrl);
-        ws.onmessage = (event) => {
-          try {
-            const parsed = JSON.parse(event.data);
-            if (parsed.type === "gps_update" && parsed.data) {
-              const data: GpsPacket = parsed.data;
-              setAmbGps(data);
-
-              if (data.driver_accepted || data.hardware_button_pressed || data.sos_active) {
-                setIsDriverAccepted(true);
-                setTimelineStep((prev) => (prev < 3 ? 3 : prev));
-              }
-            }
-          } catch {}
-        };
-        ws.onclose = () => {
-          if (!isCancelled) setTimeout(connectWs, 3000);
-        };
-      } catch {
-        if (!isCancelled) setTimeout(connectWs, 3000);
-      }
-    };
-
-    connectWs();
-
-    // Fallback polling
-    const pollTimer = setInterval(async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/gps`);
-        if (res.ok) {
-          const data: GpsPacket = await res.json();
-          setAmbGps(data);
-          if (data.driver_accepted || data.hardware_button_pressed || data.sos_active) {
-            setIsDriverAccepted(true);
-            setTimelineStep((prev) => (prev < 3 ? 3 : prev));
-          }
-        }
-      } catch {}
-    }, 1000);
-
-    return () => {
-      isCancelled = true;
-      if (ws) ws.close();
-      clearInterval(pollTimer);
-    };
-  }, []);
-
-  // ── FEATURE C: Live Driver Approaching Simulation towards Patient's Device ──
+  // ── Live Driver Approaching Simulation towards Patient's Device ──
   useEffect(() => {
     if (!isDriverAccepted || !isApproaching) return;
 
     const interval = setInterval(() => {
       setSimulatedAmbPos((prev) => {
-        const cLat = prev?.lat ?? (ambGps.latitude || 13.008926);
-        const cLng = prev?.lng ?? (ambGps.longitude || 77.492362);
+        const cLat = prev?.lat ?? ambLat;
+        const cLng = prev?.lng ?? ambLng;
         const pLat = patientLoc.lat;
         const pLng = patientLoc.lng;
 
-        const dist = calculateDistance(cLat, cLng, pLat, pLng);
+        const dist = calculateDistanceMeters(cLat, cLng, pLat, pLng);
         if (dist <= 40) {
-          // Arrived!
           setTimelineStep(5);
           return { lat: pLat, lng: pLng };
         }
 
-        // Advance 5% of distance per 2.5 seconds
         const step = 0.05;
-        const nLat = cLat + (pLat - cLat) * step;
-        const nLng = cLng + (pLng - cLng) * step;
-        return { lat: nLat, lng: nLng };
+        return {
+          lat: cLat + (pLat - cLat) * step,
+          lng: cLng + (pLng - cLng) * step,
+        };
       });
     }, 2500);
 
     return () => clearInterval(interval);
-  }, [isDriverAccepted, isApproaching, patientLoc.lat, patientLoc.lng, ambGps.latitude, ambGps.longitude]);
+  }, [isDriverAccepted, isApproaching, patientLoc.lat, patientLoc.lng, ambLat, ambLng]);
 
   // ── FEATURE D: Initialize Leaflet Map ONCE on Mount (Rock Solid!) ──
   useEffect(() => {
@@ -310,20 +156,20 @@ export function AmbulanceTracking() {
         shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
       });
 
-      const ambLat = ambGps.latitude || 13.008926;
-      const ambLng = ambGps.longitude || 77.492362;
+      const initAmbLat = ambLat;
+      const initAmbLng = ambLng;
       const pLat = patientLoc.lat;
       const pLng = patientLoc.lng;
 
       const map = L.map(mapContainerRef.current, {
-        center: [(ambLat + pLat) / 2, (ambLng + pLng) / 2],
+        center: [(initAmbLat + pLat) / 2, (initAmbLng + pLng) / 2],
         zoom: 15,
         zoomControl: true,
       });
 
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors',
+        attribution: "&copy; OpenStreetMap contributors",
       }).addTo(map);
 
       // 1. Patient Marker (Booked Person's Live Device)
@@ -344,7 +190,9 @@ export function AmbulanceTracking() {
 
       const patientMarker = L.marker([pLat, pLng], { icon: patientIcon })
         .addTo(map)
-        .bindPopup(`<b>Patient Pickup Location (Live Device)</b><br>Lat: ${pLat.toFixed(6)}<br>Lng: ${pLng.toFixed(6)}`);
+        .bindPopup(
+          `<b>Patient Pickup Location (Live Device)</b><br>Lat: ${pLat.toFixed(6)}<br>Lng: ${pLng.toFixed(6)}`,
+        );
 
       // Patient Accuracy Radius Circle
       const patientCircle = L.circle([pLat, pLng], {
@@ -371,14 +219,14 @@ export function AmbulanceTracking() {
         iconAnchor: [21, 27],
       });
 
-      const ambMarker = L.marker([ambLat, ambLng], { icon: ambIcon })
+      const ambMarker = L.marker([initAmbLat, initAmbLng], { icon: ambIcon })
         .addTo(map)
-        .bindPopup(`<b>Ambulance (Driver Rajesh Kumar)</b><br>Transmitting from Arduino hardware.`);
+        .bindPopup(`<b>Ambulance (Driver Rajesh Kumar)</b><br>Live unified tracking channel.`);
 
       // 3. Dynamic Dashed Route Line connecting Ambulance to Patient
       const routeLine = L.polyline(
         [
-          [ambLat, ambLng],
+          [initAmbLat, initAmbLng],
           [pLat, pLng],
         ],
         {
@@ -386,10 +234,10 @@ export function AmbulanceTracking() {
           weight: 4,
           dashArray: "8, 10",
           opacity: 0.85,
-        }
+        },
       ).addTo(map);
 
-      map.fitBounds(L.latLngBounds([ambLat, ambLng], [pLat, pLng]), { padding: [60, 60] });
+      map.fitBounds(L.latLngBounds([initAmbLat, initAmbLng], [pLat, pLng]), { padding: [60, 60] });
 
       mapInstanceRef.current = map;
       patientMarkerRef.current = patientMarker;
@@ -412,8 +260,8 @@ export function AmbulanceTracking() {
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    const currentAmbLat = simulatedAmbPos?.lat ?? (ambGps.latitude || 13.008926);
-    const currentAmbLng = simulatedAmbPos?.lng ?? (ambGps.longitude || 77.492362);
+    const currentAmbLat = simulatedAmbPos?.lat ?? ambLat;
+    const currentAmbLng = simulatedAmbPos?.lng ?? ambLng;
     const pLat = patientLoc.lat;
     const pLng = patientLoc.lng;
 
@@ -438,7 +286,7 @@ export function AmbulanceTracking() {
     }
 
     // Dynamic Distance & ETA Calculation
-    const distMeters = calculateDistance(currentAmbLat, currentAmbLng, pLat, pLng);
+    const distMeters = calculateDistanceMeters(currentAmbLat, currentAmbLng, pLat, pLng);
     if (distMeters <= 35) {
       setComputedDistance("Arrived");
       setComputedEta("At Pickup Spot");
@@ -451,7 +299,7 @@ export function AmbulanceTracking() {
     }
 
     map.invalidateSize();
-  }, [ambGps.latitude, ambGps.longitude, simulatedAmbPos, patientLoc.lat, patientLoc.lng, patientLoc.accuracy]);
+  }, [ambLat, ambLng, simulatedAmbPos, patientLoc.lat, patientLoc.lng, patientLoc.accuracy]);
 
   // Recenter / fit bounds when driver accepts
   useEffect(() => {
@@ -459,11 +307,14 @@ export function AmbulanceTracking() {
       setTimeout(() => {
         if (mapInstanceRef.current && leafletRef.current) {
           mapInstanceRef.current.invalidateSize();
-          const currentAmbLat = simulatedAmbPos?.lat ?? (ambGps.latitude || 13.008926);
-          const currentAmbLng = simulatedAmbPos?.lng ?? (ambGps.longitude || 77.492362);
+          const currentAmbLat = simulatedAmbPos?.lat ?? ambLat;
+          const currentAmbLng = simulatedAmbPos?.lng ?? ambLng;
           mapInstanceRef.current.fitBounds(
-            leafletRef.current.latLngBounds([currentAmbLat, currentAmbLng], [patientLoc.lat, patientLoc.lng]),
-            { padding: [70, 70] }
+            leafletRef.current.latLngBounds(
+              [currentAmbLat, currentAmbLng],
+              [patientLoc.lat, patientLoc.lng],
+            ),
+            { padding: [70, 70] },
           );
         }
       }, 100);
@@ -499,7 +350,9 @@ export function AmbulanceTracking() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sender: newMsg.sender, text: msgText }),
       });
-    } catch {}
+    } catch {
+      // Backend message persistence is best-effort
+    }
 
     // Driver automatic realistic response if sent by patient
     if (activeTab === "patient") {
@@ -535,12 +388,12 @@ export function AmbulanceTracking() {
   ];
 
   // Google Maps navigation link for driver
-  const driverNavUrl = `https://www.google.com/maps/dir/?api=1&origin=${simulatedAmbPos?.lat ?? ambGps.latitude ?? 13.008926},${simulatedAmbPos?.lng ?? ambGps.longitude ?? 77.492362}&destination=${patientLoc.lat},${patientLoc.lng}&travelmode=driving`;
+  const driverNavUrl = `https://www.google.com/maps/dir/?api=1&origin=${simulatedAmbPos?.lat ?? ambLat},${simulatedAmbPos?.lng ?? ambLng}&destination=${patientLoc.lat},${patientLoc.lng}&travelmode=driving`;
 
   return (
     <div className="min-h-screen bg-slate-950 text-white font-sans flex flex-col">
       {/* Top Header Bar */}
-      <header className="sticky top-0 z-50 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 py-3 flex items-center justify-between shadow-sm">
+      <header className="sticky top-0 z-50 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm">
         <div className="flex items-center gap-3">
           <Button
             variant="ghost"
@@ -558,18 +411,23 @@ export function AmbulanceTracking() {
               </Badge>
             </h1>
             <p className="text-xs text-slate-400">
-              Hardware Serial: COM9 (115200 baud) · {ambGps.satellites || 11} Sats Locked
+              {state.hardware.connected
+                ? `Hardware Serial: ${state.hardware.port} (${state.hardware.baud} baud) · ${ambSatellites} Sats Locked`
+                : `Unified Tracking (${state.statusEvent}) · ${state.statusMessage}`}
             </p>
           </div>
         </div>
 
         {/* View Switcher: Booked Person View vs Driver Console */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <TrackingStatusBar state={state} manager={manager} compact />
           <div className="bg-slate-800 p-1 rounded-xl border border-slate-700 hidden sm:flex">
             <button
               onClick={() => setActiveTab("patient")}
               className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                activeTab === "patient" ? "bg-red-600 text-white shadow" : "text-slate-400 hover:text-white"
+                activeTab === "patient"
+                  ? "bg-red-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
               }`}
             >
               Booked Person View
@@ -577,7 +435,9 @@ export function AmbulanceTracking() {
             <button
               onClick={() => setActiveTab("driver")}
               className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                activeTab === "driver" ? "bg-blue-600 text-white shadow" : "text-slate-400 hover:text-white"
+                activeTab === "driver"
+                  ? "bg-blue-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
               }`}
             >
               Driver Navigation Console
@@ -620,7 +480,8 @@ export function AmbulanceTracking() {
                     <Badge className="bg-blue-600 text-[9px] text-white px-1">LIVE DEVICE</Badge>
                   </div>
                   <span className="font-mono text-slate-300 text-[11px]">
-                    {patientLoc.lat.toFixed(5)}° N, {patientLoc.lng.toFixed(5)}° E (±{patientLoc.accuracy}m)
+                    {patientLoc.lat.toFixed(5)}° N, {patientLoc.lng.toFixed(5)}° E (±
+                    {patientLoc.accuracy}m)
                   </span>
                 </div>
               </div>
@@ -634,8 +495,8 @@ export function AmbulanceTracking() {
                     <Badge className="bg-red-600 text-[9px] text-white px-1">LIVE</Badge>
                   </div>
                   <span className="font-mono text-emerald-400 text-[11px]">
-                    {(simulatedAmbPos?.lat ?? ambGps.latitude ?? 13.00892).toFixed(5)}° N,{" "}
-                    {(simulatedAmbPos?.lng ?? ambGps.longitude ?? 77.49236).toFixed(5)}° E ({ambGps.satellites || 11} Sats)
+                    {(simulatedAmbPos?.lat ?? ambLat).toFixed(5)}° N,{" "}
+                    {(simulatedAmbPos?.lng ?? ambLng).toFixed(5)}° E ({ambSatellites || "--"} Sats)
                   </span>
                 </div>
               </div>
@@ -648,7 +509,8 @@ export function AmbulanceTracking() {
               <div className="flex items-center gap-2">
                 <Ambulance className="h-4 w-4 text-red-400 animate-pulse" />
                 <span className="font-medium text-slate-200">
-                  Ambulance is approaching patient: <b className="text-red-400 font-mono">{computedDistance}</b> ({computedEta})
+                  Ambulance is approaching patient:{" "}
+                  <b className="text-red-400 font-mono">{computedDistance}</b> ({computedEta})
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -658,7 +520,11 @@ export function AmbulanceTracking() {
                   onClick={() => setIsApproaching(!isApproaching)}
                   className="h-7 text-xs border-slate-700 bg-slate-800 text-slate-200"
                 >
-                  {isApproaching ? <Pause className="h-3 w-3 mr-1" /> : <Play className="h-3 w-3 mr-1" />}
+                  {isApproaching ? (
+                    <Pause className="h-3 w-3 mr-1" />
+                  ) : (
+                    <Play className="h-3 w-3 mr-1" />
+                  )}
                   {isApproaching ? "Pause Movement" : "Resume Movement"}
                 </Button>
                 <Button
@@ -698,7 +564,8 @@ export function AmbulanceTracking() {
                       Waiting for Driver to Accept Ride
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-300 mt-1.5">
-                      Your live device GPS coordinates were transmitted to Driver Rajesh Kumar's Arduino hardware in the ambulance.
+                      Your live device GPS coordinates were transmitted to Driver Rajesh Kumar's
+                      Arduino hardware in the ambulance.
                     </p>
                   </div>
 
@@ -719,7 +586,8 @@ export function AmbulanceTracking() {
                       Driver Action Required:
                     </p>
                     <p>
-                      👉 <b>The driver must press the physical push button on Pin D2</b> on the Arduino to accept the booking and stream their live GPS location.
+                      👉 <b>The driver must press the physical push button on Pin D2</b> on the
+                      Arduino to accept the booking and stream their live GPS location.
                     </p>
                   </div>
 
@@ -769,7 +637,9 @@ export function AmbulanceTracking() {
                   <div className="flex items-center gap-2">
                     <div
                       className={`w-2.5 h-2.5 rounded-full ${
-                        isDriverAccepted ? "bg-emerald-500 animate-pulse" : "bg-amber-500 animate-ping"
+                        isDriverAccepted
+                          ? "bg-emerald-500 animate-pulse"
+                          : "bg-amber-500 animate-ping"
                       }`}
                     />
                     <span className="font-bold text-sm text-white">
@@ -789,10 +659,20 @@ export function AmbulanceTracking() {
                 <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden mt-3">
                   <motion.div
                     initial={{ width: "15%" }}
-                    animate={{ width: isDriverAccepted ? (computedDistance === "Arrived" ? "100%" : "75%") : "20%" }}
+                    animate={{
+                      width: isDriverAccepted
+                        ? computedDistance === "Arrived"
+                          ? "100%"
+                          : "75%"
+                        : "20%",
+                    }}
                     transition={{ duration: 1 }}
                     className={`h-full ${
-                      computedDistance === "Arrived" ? "bg-emerald-400" : isDriverAccepted ? "bg-emerald-500" : "bg-amber-500"
+                      computedDistance === "Arrived"
+                        ? "bg-emerald-400"
+                        : isDriverAccepted
+                          ? "bg-emerald-500"
+                          : "bg-amber-500"
                     } rounded-full`}
                   />
                 </div>
@@ -805,7 +685,8 @@ export function AmbulanceTracking() {
                   <div>
                     <span className="font-bold block text-white">Your Device Location</span>
                     <span className="text-[11px] text-blue-300 font-mono">
-                      {patientLoc.lat.toFixed(5)}°, {patientLoc.lng.toFixed(5)}° (±{patientLoc.accuracy}m)
+                      {patientLoc.lat.toFixed(5)}°, {patientLoc.lng.toFixed(5)}° (±
+                      {patientLoc.accuracy}m)
                     </span>
                   </div>
                 </div>
@@ -820,8 +701,13 @@ export function AmbulanceTracking() {
                   </div>
                   <div className="flex-1">
                     <h3 className="font-bold text-sm text-white">Rajesh Kumar (Driver)</h3>
-                    <p className="text-xs text-slate-400">Apollo Emergency Fleet · Unit #AMB-8821</p>
-                    <Badge variant="outline" className="font-mono text-[10px] text-slate-300 border-slate-700 mt-1">
+                    <p className="text-xs text-slate-400">
+                      Apollo Emergency Fleet · Unit #AMB-8821
+                    </p>
+                    <Badge
+                      variant="outline"
+                      className="font-mono text-[10px] text-slate-300 border-slate-700 mt-1"
+                    >
                       KA-01-AB-1234
                     </Badge>
                   </div>
@@ -835,7 +721,9 @@ export function AmbulanceTracking() {
                     variant="outline"
                     onClick={() => setIsChatOpen(!isChatOpen)}
                     className={`w-full font-semibold text-xs h-9 border-slate-700 ${
-                      isChatOpen ? "bg-red-600 text-white border-red-500" : "text-slate-300 hover:text-white"
+                      isChatOpen
+                        ? "bg-red-600 text-white border-red-500"
+                        : "text-slate-300 hover:text-white"
                     }`}
                   >
                     <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
@@ -859,7 +747,9 @@ export function AmbulanceTracking() {
                           <MessageSquare className="h-4 w-4 text-red-400" />
                           <h4 className="font-bold text-xs text-white">Live Chat with Driver</h4>
                         </div>
-                        <span className="text-[10px] text-emerald-400 font-medium">● Driver Online</span>
+                        <span className="text-[10px] text-emerald-400 font-medium">
+                          ● Driver Online
+                        </span>
                       </div>
 
                       {/* Chat Bubbles Scroll Window */}
@@ -891,7 +781,9 @@ export function AmbulanceTracking() {
 
                       {/* Quick Chips (Preset Messages) */}
                       <div className="space-y-1">
-                        <span className="text-[10px] text-slate-400 block font-medium">Quick Presets:</span>
+                        <span className="text-[10px] text-slate-400 block font-medium">
+                          Quick Presets:
+                        </span>
                         <div className="flex flex-wrap gap-1">
                           {quickMessagePresets.map((chip, i) => (
                             <button
@@ -934,7 +826,9 @@ export function AmbulanceTracking() {
                 </div>
                 <div className="flex-1">
                   <h3 className="font-bold text-xs text-white">Apollo Emergency Hospital</h3>
-                  <p className="text-[11px] text-slate-400">Level 1 Trauma Center · 12 ICU Beds Ready</p>
+                  <p className="text-[11px] text-slate-400">
+                    Level 1 Trauma Center · 12 ICU Beds Ready
+                  </p>
                 </div>
               </Card>
             </div>
@@ -948,7 +842,9 @@ export function AmbulanceTracking() {
                 </div>
 
                 <div className="bg-black/50 p-3 rounded-xl border border-blue-900/60 space-y-1">
-                  <div className="text-[10px] text-slate-400 uppercase tracking-wider">Booked Person's Location</div>
+                  <div className="text-[10px] text-slate-400 uppercase tracking-wider">
+                    Booked Person's Location
+                  </div>
                   <div className="text-xs font-bold text-white">{patientLoc.address}</div>
                   <div className="font-mono text-emerald-400 text-xs mt-1">
                     Lat: {patientLoc.lat.toFixed(6)}° · Lng: {patientLoc.lng.toFixed(6)}°
@@ -965,10 +861,12 @@ export function AmbulanceTracking() {
                     <span className="font-mono font-bold text-amber-300">{computedEta}</span>
                   </div>
                   <div className="flex items-center justify-between p-2 rounded-lg bg-slate-900/80">
-                    <span className="text-slate-400">Ambulance GPS (Hardware):</span>
+                    <span className="text-slate-400">
+                      Ambulance GPS ({state.hardware.connected ? "Hardware" : "Fallback"}):
+                    </span>
                     <span className="font-mono text-emerald-400">
-                      {(simulatedAmbPos?.lat ?? ambGps.latitude ?? 13.00892).toFixed(5)}°,{" "}
-                      {(simulatedAmbPos?.lng ?? ambGps.longitude ?? 77.49236).toFixed(5)}°
+                      {(simulatedAmbPos?.lat ?? ambLat).toFixed(5)}°,{" "}
+                      {(simulatedAmbPos?.lng ?? ambLng).toFixed(5)}°
                     </span>
                   </div>
                 </div>
@@ -998,7 +896,11 @@ export function AmbulanceTracking() {
                     placeholder="Reply to patient as Driver..."
                     className="h-8 text-xs bg-slate-900 border-slate-700 text-white"
                   />
-                  <Button size="sm" onClick={() => handleSendMessage()} className="h-8 px-3 bg-blue-600 text-white text-xs">
+                  <Button
+                    size="sm"
+                    onClick={() => handleSendMessage()}
+                    className="h-8 px-3 bg-blue-600 text-white text-xs"
+                  >
                     Send
                   </Button>
                 </div>
